@@ -1,0 +1,29 @@
+﻿domain                     43.174.250.69 43.132.85.192  43.174.12.42  43.132.65.3843.152.186.225108.156.144.16  18.65.214.3143.174.196.205
+nikke-jp.com                     185ms--       315msOK        89msOK       277msOK       248ms--       246ms--       173ms--       199ms--
+nikke-kr.com                     185ms--       315msOK        89msOK       277msOK       248ms--       246ms--       173ms--       199ms--
+nikke-en.com                     185ms--       315msOK        89msOK       277msOK       248ms--       246ms--       173ms--       199ms--
+cloud.nikke-kr.com               185ms--       315msOK        89msOK       277ms--       248ms--       246msOK       173msOK       199ms--
+cos-dev.nikke-kr.com             185ms--       315ms--        89ms--       277ms--       248msOK       246ms--       173ms--       199msOK
+jp-lobby.nikke-kr.com            185msOK       315ms--        89ms--       277ms--       248ms--       246msOK       173msOK       199ms--
+jp-match.nikke-kr.com            185msOK       315ms--        89ms--       277ms--       248ms--       246ms--       173ms--       199ms--
+kr-lobby.nikke-kr.com            185msOK       315ms--        89ms--       277ms--       248ms--       246ms--       173ms--       199ms--
+kr-match.nikke-kr.com            185msOK       315ms--        89ms--       277ms--       248ms--       246ms--       173ms--       199ms--
+global-lobby.nikke-kr.com        185msOK       315ms--        89ms--       277ms--       248ms--       246ms--       173ms--       199ms--
+global-match.nikke-kr.com        185msOK       315ms--        89ms--       277ms--       248ms--       246ms--       173ms--       199ms--
+us-lobby.nikke-kr.com            185ms--       315ms--        89ms--       277ms--       248msOK       246ms--       173ms--       199msOK
+us-match.nikke-kr.com            185ms--       315ms--        89ms--       277ms--       248msOK       246ms--       173ms--       199msOK
+
+== 每域名最优（证书匹配且延迟最低） ==
+  nikke-jp.com               43.174.12.42       89ms   候选: 43.174.12.42(89ms), 43.132.65.38(277ms), 43.132.85.192(315ms)
+  nikke-kr.com               43.174.12.42       89ms   候选: 43.174.12.42(89ms), 43.132.65.38(277ms), 43.132.85.192(315ms)
+  nikke-en.com               43.174.12.42       89ms   候选: 43.174.12.42(89ms), 43.132.65.38(277ms), 43.132.85.192(315ms)
+  cloud.nikke-kr.com         43.174.12.42       89ms   候选: 43.174.12.42(89ms), 18.65.214.31(173ms), 108.156.144.16(246ms)
+  cos-dev.nikke-kr.com       43.174.196.205    199ms   候选: 43.174.196.205(199ms), 43.152.186.225(248ms)
+  jp-lobby.nikke-kr.com      18.65.214.31      173ms   候选: 18.65.214.31(173ms), 43.174.250.69(185ms), 108.156.144.16(246ms)
+  jp-match.nikke-kr.com      43.174.250.69     185ms   候选: 43.174.250.69(185ms)
+  kr-lobby.nikke-kr.com      43.174.250.69     185ms   候选: 43.174.250.69(185ms)
+  kr-match.nikke-kr.com      43.174.250.69     185ms   候选: 43.174.250.69(185ms)
+  global-lobby.nikke-kr.com  43.174.250.69     185ms   候选: 43.174.250.69(185ms)
+  global-match.nikke-kr.com  43.174.250.69     185ms   候选: 43.174.250.69(185ms)
+  us-lobby.nikke-kr.com      43.174.196.205    199ms   候选: 43.174.196.205(199ms), 43.152.186.225(248ms)
+  us-match.nikke-kr.com      43.174.196.205    199ms   候选: 43.174.196.205(199ms), 43.152.186.225(248ms)

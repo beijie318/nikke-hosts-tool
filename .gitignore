@@ -1,0 +1,34 @@
+# ---- 运行时产物（跑一次程序就会生成，不要提交）----
+speed_path.txt
+default-check.txt
+hosts-recommended.txt
+apply-log.txt
+backup/
+_pending.json
+_restore.json
+_default_map.txt
+
+# ---- Python ----
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/*.spec
+
+# ---- 发布产物（用 GitHub Releases 分发，不进仓库）----
+dist/
+!dist/.gitkeep
+
+# ---- 打包中间产物 ----
+*.spec
+_build/
+_new/
+
+# ---- 内嵌的 Python 运行时（体积 21 MB，不进仓库）----
+ping-tool/python/
+dist/python/
+
+# ---- 系统 ----
+Thumbs.db
+desktop.ini
+.DS_Store

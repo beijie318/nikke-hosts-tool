@@ -1,0 +1,718 @@
+{
+ "lat": {
+  "43.174.250.69": 185,
+  "43.132.85.192": 315,
+  "43.174.12.42": 89,
+  "43.132.65.38": 277,
+  "43.152.186.225": 248,
+  "108.156.144.16": 246,
+  "18.65.214.31": 173,
+  "43.174.196.205": 199
+ },
+ "best": {
+  "nikke-jp.com": {
+   "domain": "nikke-jp.com",
+   "ip": "43.174.12.42",
+   "ms": 89,
+   "match": true
+  },
+  "nikke-kr.com": {
+   "domain": "nikke-kr.com",
+   "ip": "43.174.12.42",
+   "ms": 89,
+   "match": true
+  },
+  "nikke-en.com": {
+   "domain": "nikke-en.com",
+   "ip": "43.174.12.42",
+   "ms": 89,
+   "match": true
+  },
+  "cloud.nikke-kr.com": {
+   "domain": "cloud.nikke-kr.com",
+   "ip": "43.174.12.42",
+   "ms": 89,
+   "match": true
+  },
+  "cos-dev.nikke-kr.com": {
+   "domain": "cos-dev.nikke-kr.com",
+   "ip": "43.174.196.205",
+   "ms": 199,
+   "match": true
+  },
+  "jp-lobby.nikke-kr.com": {
+   "domain": "jp-lobby.nikke-kr.com",
+   "ip": "18.65.214.31",
+   "ms": 173,
+   "match": true
+  },
+  "jp-match.nikke-kr.com": {
+   "domain": "jp-match.nikke-kr.com",
+   "ip": "43.174.250.69",
+   "ms": 185,
+   "match": true
+  },
+  "kr-lobby.nikke-kr.com": {
+   "domain": "kr-lobby.nikke-kr.com",
+   "ip": "43.174.250.69",
+   "ms": 185,
+   "match": true
+  },
+  "kr-match.nikke-kr.com": {
+   "domain": "kr-match.nikke-kr.com",
+   "ip": "43.174.250.69",
+   "ms": 185,
+   "match": true
+  },
+  "global-lobby.nikke-kr.com": {
+   "domain": "global-lobby.nikke-kr.com",
+   "ip": "43.174.250.69",
+   "ms": 185,
+   "match": true
+  },
+  "global-match.nikke-kr.com": {
+   "domain": "global-match.nikke-kr.com",
+   "ip": "43.174.250.69",
+   "ms": 185,
+   "match": true
+  },
+  "us-lobby.nikke-kr.com": {
+   "domain": "us-lobby.nikke-kr.com",
+   "ip": "43.174.196.205",
+   "ms": 199,
+   "match": true
+  },
+  "us-match.nikke-kr.com": {
+   "domain": "us-match.nikke-kr.com",
+   "ip": "43.174.196.205",
+   "ms": 199,
+   "match": true
+  }
+ },
+ "rows": [
+  {
+   "domain": "nikke-jp.com",
+   "ip": "43.174.250.69",
+   "ms": 185,
+   "match": false
+  },
+  {
+   "domain": "nikke-jp.com",
+   "ip": "43.132.85.192",
+   "ms": 315,
+   "match": true
+  },
+  {
+   "domain": "nikke-jp.com",
+   "ip": "43.174.12.42",
+   "ms": 89,
+   "match": true
+  },
+  {
+   "domain": "nikke-jp.com",
+   "ip": "43.132.65.38",
+   "ms": 277,
+   "match": true
+  },
+  {
+   "domain": "nikke-jp.com",
+   "ip": "43.152.186.225",
+   "ms": 248,
+   "match": false
+  },
+  {
+   "domain": "nikke-jp.com",
+   "ip": "108.156.144.16",
+   "ms": 246,
+   "match": false
+  },
+  {
+   "domain": "nikke-jp.com",
+   "ip": "18.65.214.31",
+   "ms": 173,
+   "match": false
+  },
+  {
+   "domain": "nikke-jp.com",
+   "ip": "43.174.196.205",
+   "ms": 199,
+   "match": false
+  },
+  {
+   "domain": "nikke-kr.com",
+   "ip": "43.174.250.69",
+   "ms": 185,
+   "match": false
+  },
+  {
+   "domain": "nikke-kr.com",
+   "ip": "43.132.85.192",
+   "ms": 315,
+   "match": true
+  },
+  {
+   "domain": "nikke-kr.com",
+   "ip": "43.174.12.42",
+   "ms": 89,
+   "match": true
+  },
+  {
+   "domain": "nikke-kr.com",
+   "ip": "43.132.65.38",
+   "ms": 277,
+   "match": true
+  },
+  {
+   "domain": "nikke-kr.com",
+   "ip": "43.152.186.225",
+   "ms": 248,
+   "match": false
+  },
+  {
+   "domain": "nikke-kr.com",
+   "ip": "108.156.144.16",
+   "ms": 246,
+   "match": false
+  },
+  {
+   "domain": "nikke-kr.com",
+   "ip": "18.65.214.31",
+   "ms": 173,
+   "match": false
+  },
+  {
+   "domain": "nikke-kr.com",
+   "ip": "43.174.196.205",
+   "ms": 199,
+   "match": false
+  },
+  {
+   "domain": "nikke-en.com",
+   "ip": "43.174.250.69",
+   "ms": 185,
+   "match": false
+  },
+  {
+   "domain": "nikke-en.com",
+   "ip": "43.132.85.192",
+   "ms": 315,
+   "match": true
+  },
+  {
+   "domain": "nikke-en.com",
+   "ip": "43.174.12.42",
+   "ms": 89,
+   "match": true
+  },
+  {
+   "domain": "nikke-en.com",
+   "ip": "43.132.65.38",
+   "ms": 277,
+   "match": true
+  },
+  {
+   "domain": "nikke-en.com",
+   "ip": "43.152.186.225",
+   "ms": 248,
+   "match": false
+  },
+  {
+   "domain": "nikke-en.com",
+   "ip": "108.156.144.16",
+   "ms": 246,
+   "match": false
+  },
+  {
+   "domain": "nikke-en.com",
+   "ip": "18.65.214.31",
+   "ms": 173,
+   "match": false
+  },
+  {
+   "domain": "nikke-en.com",
+   "ip": "43.174.196.205",
+   "ms": 199,
+   "match": false
+  },
+  {
+   "domain": "cloud.nikke-kr.com",
+   "ip": "43.174.250.69",
+   "ms": 185,
+   "match": false
+  },
+  {
+   "domain": "cloud.nikke-kr.com",
+   "ip": "43.132.85.192",
+   "ms": 315,
+   "match": true
+  },
+  {
+   "domain": "cloud.nikke-kr.com",
+   "ip": "43.174.12.42",
+   "ms": 89,
+   "match": true
+  },
+  {
+   "domain": "cloud.nikke-kr.com",
+   "ip": "43.132.65.38",
+   "ms": 277,
+   "match": false
+  },
+  {
+   "domain": "cloud.nikke-kr.com",
+   "ip": "43.152.186.225",
+   "ms": 248,
+   "match": false
+  },
+  {
+   "domain": "cloud.nikke-kr.com",
+   "ip": "108.156.144.16",
+   "ms": 246,
+   "match": true
+  },
+  {
+   "domain": "cloud.nikke-kr.com",
+   "ip": "18.65.214.31",
+   "ms": 173,
+   "match": true
+  },
+  {
+   "domain": "cloud.nikke-kr.com",
+   "ip": "43.174.196.205",
+   "ms": 199,
+   "match": false
+  },
+  {
+   "domain": "cos-dev.nikke-kr.com",
+   "ip": "43.174.250.69",
+   "ms": 185,
+   "match": false
+  },
+  {
+   "domain": "cos-dev.nikke-kr.com",
+   "ip": "43.132.85.192",
+   "ms": 315,
+   "match": false
+  },
+  {
+   "domain": "cos-dev.nikke-kr.com",
+   "ip": "43.174.12.42",
+   "ms": 89,
+   "match": false
+  },
+  {
+   "domain": "cos-dev.nikke-kr.com",
+   "ip": "43.132.65.38",
+   "ms": 277,
+   "match": false
+  },
+  {
+   "domain": "cos-dev.nikke-kr.com",
+   "ip": "43.152.186.225",
+   "ms": 248,
+   "match": true
+  },
+  {
+   "domain": "cos-dev.nikke-kr.com",
+   "ip": "108.156.144.16",
+   "ms": 246,
+   "match": false
+  },
+  {
+   "domain": "cos-dev.nikke-kr.com",
+   "ip": "18.65.214.31",
+   "ms": 173,
+   "match": false
+  },
+  {
+   "domain": "cos-dev.nikke-kr.com",
+   "ip": "43.174.196.205",
+   "ms": 199,
+   "match": true
+  },
+  {
+   "domain": "jp-lobby.nikke-kr.com",
+   "ip": "43.174.250.69",
+   "ms": 185,
+   "match": true
+  },
+  {
+   "domain": "jp-lobby.nikke-kr.com",
+   "ip": "43.132.85.192",
+   "ms": 315,
+   "match": false
+  },
+  {
+   "domain": "jp-lobby.nikke-kr.com",
+   "ip": "43.174.12.42",
+   "ms": 89,
+   "match": false
+  },
+  {
+   "domain": "jp-lobby.nikke-kr.com",
+   "ip": "43.132.65.38",
+   "ms": 277,
+   "match": false
+  },
+  {
+   "domain": "jp-lobby.nikke-kr.com",
+   "ip": "43.152.186.225",
+   "ms": 248,
+   "match": false
+  },
+  {
+   "domain": "jp-lobby.nikke-kr.com",
+   "ip": "108.156.144.16",
+   "ms": 246,
+   "match": true
+  },
+  {
+   "domain": "jp-lobby.nikke-kr.com",
+   "ip": "18.65.214.31",
+   "ms": 173,
+   "match": true
+  },
+  {
+   "domain": "jp-lobby.nikke-kr.com",
+   "ip": "43.174.196.205",
+   "ms": 199,
+   "match": false
+  },
+  {
+   "domain": "jp-match.nikke-kr.com",
+   "ip": "43.174.250.69",
+   "ms": 185,
+   "match": true
+  },
+  {
+   "domain": "jp-match.nikke-kr.com",
+   "ip": "43.132.85.192",
+   "ms": 315,
+   "match": false
+  },
+  {
+   "domain": "jp-match.nikke-kr.com",
+   "ip": "43.174.12.42",
+   "ms": 89,
+   "match": false
+  },
+  {
+   "domain": "jp-match.nikke-kr.com",
+   "ip": "43.132.65.38",
+   "ms": 277,
+   "match": false
+  },
+  {
+   "domain": "jp-match.nikke-kr.com",
+   "ip": "43.152.186.225",
+   "ms": 248,
+   "match": false
+  },
+  {
+   "domain": "jp-match.nikke-kr.com",
+   "ip": "108.156.144.16",
+   "ms": 246,
+   "match": false
+  },
+  {
+   "domain": "jp-match.nikke-kr.com",
+   "ip": "18.65.214.31",
+   "ms": 173,
+   "match": false
+  },
+  {
+   "domain": "jp-match.nikke-kr.com",
+   "ip": "43.174.196.205",
+   "ms": 199,
+   "match": false
+  },
+  {
+   "domain": "kr-lobby.nikke-kr.com",
+   "ip": "43.174.250.69",
+   "ms": 185,
+   "match": true
+  },
+  {
+   "domain": "kr-lobby.nikke-kr.com",
+   "ip": "43.132.85.192",
+   "ms": 315,
+   "match": false
+  },
+  {
+   "domain": "kr-lobby.nikke-kr.com",
+   "ip": "43.174.12.42",
+   "ms": 89,
+   "match": false
+  },
+  {
+   "domain": "kr-lobby.nikke-kr.com",
+   "ip": "43.132.65.38",
+   "ms": 277,
+   "match": false
+  },
+  {
+   "domain": "kr-lobby.nikke-kr.com",
+   "ip": "43.152.186.225",
+   "ms": 248,
+   "match": false
+  },
+  {
+   "domain": "kr-lobby.nikke-kr.com",
+   "ip": "108.156.144.16",
+   "ms": 246,
+   "match": false
+  },
+  {
+   "domain": "kr-lobby.nikke-kr.com",
+   "ip": "18.65.214.31",
+   "ms": 173,
+   "match": false
+  },
+  {
+   "domain": "kr-lobby.nikke-kr.com",
+   "ip": "43.174.196.205",
+   "ms": 199,
+   "match": false
+  },
+  {
+   "domain": "kr-match.nikke-kr.com",
+   "ip": "43.174.250.69",
+   "ms": 185,
+   "match": true
+  },
+  {
+   "domain": "kr-match.nikke-kr.com",
+   "ip": "43.132.85.192",
+   "ms": 315,
+   "match": false
+  },
+  {
+   "domain": "kr-match.nikke-kr.com",
+   "ip": "43.174.12.42",
+   "ms": 89,
+   "match": false
+  },
+  {
+   "domain": "kr-match.nikke-kr.com",
+   "ip": "43.132.65.38",
+   "ms": 277,
+   "match": false
+  },
+  {
+   "domain": "kr-match.nikke-kr.com",
+   "ip": "43.152.186.225",
+   "ms": 248,
+   "match": false
+  },
+  {
+   "domain": "kr-match.nikke-kr.com",
+   "ip": "108.156.144.16",
+   "ms": 246,
+   "match": false
+  },
+  {
+   "domain": "kr-match.nikke-kr.com",
+   "ip": "18.65.214.31",
+   "ms": 173,
+   "match": false
+  },
+  {
+   "domain": "kr-match.nikke-kr.com",
+   "ip": "43.174.196.205",
+   "ms": 199,
+   "match": false
+  },
+  {
+   "domain": "global-lobby.nikke-kr.com",
+   "ip": "43.174.250.69",
+   "ms": 185,
+   "match": true
+  },
+  {
+   "domain": "global-lobby.nikke-kr.com",
+   "ip": "43.132.85.192",
+   "ms": 315,
+   "match": false
+  },
+  {
+   "domain": "global-lobby.nikke-kr.com",
+   "ip": "43.174.12.42",
+   "ms": 89,
+   "match": false
+  },
+  {
+   "domain": "global-lobby.nikke-kr.com",
+   "ip": "43.132.65.38",
+   "ms": 277,
+   "match": false
+  },
+  {
+   "domain": "global-lobby.nikke-kr.com",
+   "ip": "43.152.186.225",
+   "ms": 248,
+   "match": false
+  },
+  {
+   "domain": "global-lobby.nikke-kr.com",
+   "ip": "108.156.144.16",
+   "ms": 246,
+   "match": false
+  },
+  {
+   "domain": "global-lobby.nikke-kr.com",
+   "ip": "18.65.214.31",
+   "ms": 173,
+   "match": false
+  },
+  {
+   "domain": "global-lobby.nikke-kr.com",
+   "ip": "43.174.196.205",
+   "ms": 199,
+   "match": false
+  },
+  {
+   "domain": "global-match.nikke-kr.com",
+   "ip": "43.174.250.69",
+   "ms": 185,
+   "match": true
+  },
+  {
+   "domain": "global-match.nikke-kr.com",
+   "ip": "43.132.85.192",
+   "ms": 315,
+   "match": false
+  },
+  {
+   "domain": "global-match.nikke-kr.com",
+   "ip": "43.174.12.42",
+   "ms": 89,
+   "match": false
+  },
+  {
+   "domain": "global-match.nikke-kr.com",
+   "ip": "43.132.65.38",
+   "ms": 277,
+   "match": false
+  },
+  {
+   "domain": "global-match.nikke-kr.com",
+   "ip": "43.152.186.225",
+   "ms": 248,
+   "match": false
+  },
+  {
+   "domain": "global-match.nikke-kr.com",
+   "ip": "108.156.144.16",
+   "ms": 246,
+   "match": false
+  },
+  {
+   "domain": "global-match.nikke-kr.com",
+   "ip": "18.65.214.31",
+   "ms": 173,
+   "match": false
+  },
+  {
+   "domain": "global-match.nikke-kr.com",
+   "ip": "43.174.196.205",
+   "ms": 199,
+   "match": false
+  },
+  {
+   "domain": "us-lobby.nikke-kr.com",
+   "ip": "43.174.250.69",
+   "ms": 185,
+   "match": false
+  },
+  {
+   "domain": "us-lobby.nikke-kr.com",
+   "ip": "43.132.85.192",
+   "ms": 315,
+   "match": false
+  },
+  {
+   "domain": "us-lobby.nikke-kr.com",
+   "ip": "43.174.12.42",
+   "ms": 89,
+   "match": false
+  },
+  {
+   "domain": "us-lobby.nikke-kr.com",
+   "ip": "43.132.65.38",
+   "ms": 277,
+   "match": false
+  },
+  {
+   "domain": "us-lobby.nikke-kr.com",
+   "ip": "43.152.186.225",
+   "ms": 248,
+   "match": true
+  },
+  {
+   "domain": "us-lobby.nikke-kr.com",
+   "ip": "108.156.144.16",
+   "ms": 246,
+   "match": false
+  },
+  {
+   "domain": "us-lobby.nikke-kr.com",
+   "ip": "18.65.214.31",
+   "ms": 173,
+   "match": false
+  },
+  {
+   "domain": "us-lobby.nikke-kr.com",
+   "ip": "43.174.196.205",
+   "ms": 199,
+   "match": true
+  },
+  {
+   "domain": "us-match.nikke-kr.com",
+   "ip": "43.174.250.69",
+   "ms": 185,
+   "match": false
+  },
+  {
+   "domain": "us-match.nikke-kr.com",
+   "ip": "43.132.85.192",
+   "ms": 315,
+   "match": false
+  },
+  {
+   "domain": "us-match.nikke-kr.com",
+   "ip": "43.174.12.42",
+   "ms": 89,
+   "match": false
+  },
+  {
+   "domain": "us-match.nikke-kr.com",
+   "ip": "43.132.65.38",
+   "ms": 277,
+   "match": false
+  },
+  {
+   "domain": "us-match.nikke-kr.com",
+   "ip": "43.152.186.225",
+   "ms": 248,
+   "match": true
+  },
+  {
+   "domain": "us-match.nikke-kr.com",
+   "ip": "108.156.144.16",
+   "ms": 246,
+   "match": false
+  },
+  {
+   "domain": "us-match.nikke-kr.com",
+   "ip": "18.65.214.31",
+   "ms": 173,
+   "match": false
+  },
+  {
+   "domain": "us-match.nikke-kr.com",
+   "ip": "43.174.196.205",
+   "ms": 199,
+   "match": true
+  }
+ ]
+}

@@ -1,0 +1,66 @@
+﻿
+nikke-jp.com @ 43.174.12.42
+   TLS 328ms 首包 130ms
+   状态: HTTP/1.1 200 OK
+   头: ['Content-Type: text/html', 'Server: Lego Server']
+   SAN: ['nikke-jp.com', 'www.nikke-jp.com']
+
+nikke-kr.com @ 43.174.12.42
+   TLS 188ms 首包 56ms
+   状态: HTTP/1.1 200 OK
+   头: ['Content-Type: text/html', 'Server: Lego Server']
+   SAN: ['*.nikke-kr.com', 'nikke-kr.com']
+
+nikke-en.com @ 43.174.12.42
+   TLS 673ms 首包 118ms
+   状态: HTTP/1.1 200 OK
+   头: ['Content-Type: text/html', 'Server: Lego Server']
+   SAN: ['nikke-en.com', 'www.nikke-en.com']
+
+cloud.nikke-kr.com @ 43.174.12.42
+   TLS 256ms 首包 771ms
+   状态: HTTP/1.1 403 Forbidden
+   头: ['Content-Type: application/xml', 'Server: tencent-cos']
+   SAN: ['*.nikke-kr.com', 'nikke-kr.com']
+
+nikke-jp.com @ 43.132.85.192
+   TLS 2773ms 首包 346ms
+   状态: HTTP/1.1 200 OK
+   头: ['Content-Type: text/html', 'Server: Lego Server']
+   SAN: ['nikke-jp.com', 'www.nikke-jp.com']
+
+cloud.nikke-kr.com @ 18.65.214.31
+   TLS 263ms 首包 449ms
+   状态: HTTP/1.1 403 Forbidden
+   头: ['Content-Type: application/xml', 'Server: tencent-cos']
+   SAN: ['*.nikke-kr.com', 'nikke-kr.com']
+
+jp-lobby.nikke-kr.com @ 43.174.250.69
+   TLS 1018ms 首包 366ms
+   状态: HTTP/1.1 567 Unknown Status
+   头: ['Server: TencentEdgeOne', 'content-type: text/html; charset=UTF-8']
+   SAN: ['*.nikke-kr.com', 'nikke-kr.com']
+
+jp-match.nikke-kr.com @ 43.174.250.69
+   TLS 363ms 首包 794ms
+   状态: HTTP/1.1 404 Not Found
+   头: ['Server: TencentEdgeOne']
+   SAN: ['*.nikke-kr.com', 'nikke-kr.com']
+
+cos-dev.nikke-kr.com @ 43.174.196.205
+   TLS 374ms 首包 1571ms
+   状态: HTTP/1.1 403 Forbidden
+   头: ['Content-Type: application/xml', 'Server: tencent-cos']
+   SAN: ['*.nikke-kr.com', 'nikke-kr.com']
+
+us-lobby.nikke-kr.com @ 43.174.196.205
+   TLS 387ms 首包 344ms
+   状态: HTTP/1.1 567 Unknown Status
+   头: ['Server: TencentEdgeOne', 'content-type: text/html; charset=UTF-8']
+   SAN: ['*.nikke-kr.com', 'nikke-kr.com']
+
+us-lobby.nikke-kr.com @ 43.152.186.225
+   TLS 506ms 首包 505ms
+   状态: HTTP/1.1 567 Unknown Status
+   头: ['Server: TencentEdgeOne', 'content-type: text/html; charset=UTF-8']
+   SAN: ['*.nikke-kr.com', 'nikke-kr.com']

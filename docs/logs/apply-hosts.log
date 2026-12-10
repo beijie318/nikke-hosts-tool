@@ -1,0 +1,27 @@
+admin: True
+备份: C:\Windows\System32\drivers\etc\hosts.bak-20261119-104909
+写入成功，修改 5 条，新增 0 条
+  改 nikke-jp.com               43.132.85.192    -> 43.174.12.42
+  改 nikke-kr.com               43.132.85.192    -> 43.174.12.42
+  改 nikke-en.com               43.132.85.192    -> 43.174.12.42
+  改 us-lobby.nikke-kr.com      175.97.131.54    -> 43.174.196.205
+  改 us-match.nikke-kr.com      175.97.131.54    -> 43.174.196.205
+已刷新 DNS 缓存
+--- 复核（走 hosts 解析）---
+  nikke-jp.com               -> ['43.174.12.42']  OK
+  nikke-kr.com               -> ['43.174.12.42']  OK
+  nikke-en.com               -> ['43.174.12.42']  OK
+  cloud.nikke-kr.com         -> ['18.65.214.31']  OK
+  cos-dev.nikke-kr.com       -> ['43.174.196.205']  OK
+  jp-lobby.nikke-kr.com      -> ['43.174.250.69']  OK
+  jp-match.nikke-kr.com      -> ['43.174.250.69']  OK
+  kr-lobby.nikke-kr.com      -> ['43.174.250.69']  OK
+  kr-match.nikke-kr.com      -> ['43.174.250.69']  OK
+  global-lobby.nikke-kr.com  -> ['43.174.250.69']  OK
+  global-match.nikke-kr.com  -> ['43.174.250.69']  OK
+  sea-lobby.nikke-kr.com     -> ['43.174.250.69']  OK
+  sea-match.nikke-kr.com     -> ['43.174.250.69']  OK
+  hmt-lobby.nikke-kr.com     -> ['43.174.250.69']  OK
+  hmt-match.nikke-kr.com     -> ['43.174.250.69']  OK
+  us-lobby.nikke-kr.com      -> ['43.174.196.205']  OK
+  us-match.nikke-kr.com      -> ['43.174.196.205']  OK
