@@ -1,7 +1,7 @@
 # NIKKE 国际服 hosts 变更记录
 
 - 变更时间：2026-11-19 10:49
-- 机器：Windows / 用户 `23638`
+- 机器：Windows（本地路径已省略）
 - 文件：`C:\Windows\System32\drivers\etc\hosts`
 - 备份：`C:\Windows\System32\drivers\etc\hosts.bak-20261119-104909`
 
