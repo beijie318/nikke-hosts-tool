@@ -29,6 +29,7 @@ Write-Host "==> 打包单文件 exe" -ForegroundColor Cyan
 New-Item -ItemType Directory -Force -Path $dist | Out-Null
 python -m PyInstaller --onefile --console --clean --noconfirm `
     --name "nikke-hosts-tool" --runtime-tmpdir "." `
+    --icon (Join-Path $root "assets\app.ico") `
     --distpath $dist --workpath $work --specpath $work `
     (Join-Path $tool "nikke_ping_tool.py")
 
