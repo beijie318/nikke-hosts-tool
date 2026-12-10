@@ -17,6 +17,7 @@ dist/*.spec
 
 # ---- 发布产物（用 GitHub Releases 分发，不进仓库）----
 dist/
+release/
 !dist/.gitkeep
 
 # ---- 打包中间产物 ----

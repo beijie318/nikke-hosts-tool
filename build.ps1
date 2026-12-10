@@ -1,7 +1,7 @@
 ﻿# ---------------------------------------------------------------------------
 # 把 ping-tool 打包成发布用的两个产物：
-#   dist\nikke-hosts-tool.exe   单文件 exe（内置运行时）
-#   dist\nikke-hosts-tool.zip   源码 + 嵌入式 Python
+#   release\nikke-hosts-tool.exe   单文件 exe（内置运行时）
+#   release\nikke-hosts-tool.zip   源码 + 嵌入式 Python
 #
 # 依赖：pyinstaller、一个能联网的 Python 3.8+
 # 用法：powershell -ExecutionPolicy Bypass -File build.ps1
@@ -9,7 +9,7 @@
 $ErrorActionPreference = "Stop"
 $root = $PSScriptRoot
 $tool = Join-Path $root "ping-tool"
-$dist = Join-Path $root "dist"
+$dist = Join-Path $root "release"
 $work = Join-Path $root "_build"
 $stage = Join-Path $root "_stage"
 
