@@ -24,7 +24,7 @@ NIKKE 国际服的客户端连的是 `*.nikke-kr.com` 这类固定域名。有�
 
 ### 下载直接跑（推荐）
 
-去 [Releases](../../releases) 下载 `nikke-hosts-tool.exe`，**双击即可**，无需安装 Python。
+去 [Releases](https://github.com/beijie318/nikke-hosts-tool/releases/latest) 下载 `nikke-hosts-tool.exe`，**双击即可**，无需安装 Python。
 
 ```
 菜单 → 选 7（按默认地址检测）→ 结束时输 y 写入 hosts
@@ -38,7 +38,7 @@ NIKKE 国际服的客户端连的是 `*.nikke-kr.com` 这类固定域名。有�
 ### 从源码跑
 
 ```powershell
-git clone https://github.com/<你的用户名>/nikke-hosts-tool.git
+git clone https://github.com/beijie318/nikke-hosts-tool.git
 cd nikke-hosts-tool
 python ping-tool/nikke_ping_tool.py
 ```

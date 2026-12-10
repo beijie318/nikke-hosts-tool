@@ -45,7 +45,7 @@
    - 只接受证书链完整、域名匹配、未过期的 IP。
    - 不需要了就用菜单 6 从备份恢复，或删掉 hosts 里对应的几行。
    - 本工具只用于 NIKKE 国际服（域名写死在程序里）。
-   - 源码完全公开，行为可审查：https://github.com/<你的用户名>/nikke-hosts-tool
+   - 源码完全公开，行为可审查：https://github.com/beijie318/nikke-hosts-tool
 
 八、常见问题
    Q: 双击 exe 没反应 / 窗口一闪就退
