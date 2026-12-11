@@ -110,24 +110,22 @@ nikke-hosts-tool/
 ├── assets/
 │   ├── app.ico               应用图标（7 个尺寸，16~256）
 │   └── icon-source.png       图标源素材
-├── scripts/
-│   ├── hooks/pre-commit      提交前检查（密钥/大文件/语法）
-│   └── install-hooks.ps1     一键安装钩子
 ├── docs/
 │   ├── 使用说明.txt           给普通用户的图文说明
 │   ├── CHANGELOG-2026-11.md  排查与变更记录
 │   ├── logs/                 各次探测的完整输出
 │   ├── results/              机器可读结果（JSON/CSV）
 │   └── frames/               原始教程视频的关键帧
-├── release/                  发布产物（gitignore 排除，见 Releases）
 ├── build.ps1                 一键打包 exe + zip
 ├── CONTRIBUTING.md
 ├── LICENSE
 └── README.md
 ```
 
-> `release/` 和 `ping-tool/python/` 都在 `.gitignore` 里，不进仓库。
-> 前者体积 19 MB 走 GitHub Releases 分发，后者 21 MB 由 `build.ps1` 自动下载。
+> **不进仓库的部分**（都在 `.gitignore` 里）：
+> - `release/` — 发布产物 19 MB，走 GitHub Releases 分发
+> - `ping-tool/python/` — 内嵌运行时 21 MB，`build.ps1` 首次构建时自动下载
+> - `scripts/` — 本地预提交钩子，开发者自用
 
 ## 自行构建
 

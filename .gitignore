@@ -25,6 +25,9 @@ release/
 _build/
 _new/
 
+# ---- 本地开发辅助（钩子安装脚本，不需要分享）----
+scripts/
+
 # ---- 内嵌的 Python 运行时（体积 21 MB，不进仓库）----
 ping-tool/python/
 dist/python/
