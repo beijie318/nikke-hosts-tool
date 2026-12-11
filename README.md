@@ -97,7 +97,8 @@ jp-lobby.nikke-kr.com        43.174.250.69       hosts   179ms      OK          
 nikke-hosts-tool/
 ├── ping-tool/                主程序（单文件，无第三方依赖）
 │   ├── nikke_ping_tool.py    全部逻辑
-│   └── 启动.bat              启动器
+│   ├── 启动.bat              启动器
+│   └── python/               内嵌 Python 运行时（gitignore 排除）
 ├── tools/                    独立探测脚本，排查问题时用
 │   ├── probe_hosts.py        候选收集 + 延迟 + 证书
 │   ├── cross_test.py         域名 × IP 交叉矩阵
@@ -106,16 +107,27 @@ nikke-hosts-tool/
 │   ├── speed_multi.py        多轮交错取中位数
 │   ├── apply_hosts.py        按映射表改 hosts
 │   └── legacy/               早期的 PowerShell 实现（已废弃，仅留档）
+├── assets/
+│   ├── app.ico               应用图标（7 个尺寸，16~256）
+│   └── icon-source.png       图标源素材
+├── scripts/
+│   ├── hooks/pre-commit      提交前检查（密钥/大文件/语法）
+│   └── install-hooks.ps1     一键安装钩子
 ├── docs/
 │   ├── 使用说明.txt           给普通用户的图文说明
-│   ├── CHANGELOG-2026-11.md  首轮排查与变更记录
+│   ├── CHANGELOG-2026-11.md  排查与变更记录
 │   ├── logs/                 各次探测的完整输出
 │   ├── results/              机器可读结果（JSON/CSV）
 │   └── frames/               原始教程视频的关键帧
-├── dist/                     发布产物（gitignore 排除，见 Releases）
+├── release/                  发布产物（gitignore 排除，见 Releases）
 ├── build.ps1                 一键打包 exe + zip
+├── CONTRIBUTING.md
+├── LICENSE
 └── README.md
 ```
+
+> `release/` 和 `ping-tool/python/` 都在 `.gitignore` 里，不进仓库。
+> 前者体积 19 MB 走 GitHub Releases 分发，后者 21 MB 由 `build.ps1` 自动下载。
 
 ## 自行构建
 

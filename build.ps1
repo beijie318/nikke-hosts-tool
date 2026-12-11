@@ -9,7 +9,7 @@
 $ErrorActionPreference = "Stop"
 $root = $PSScriptRoot
 $tool = Join-Path $root "ping-tool"
-$dist = Join-Path $root "release"
+$outDir = Join-Path $root "release"
 $work = Join-Path $root "_build"
 $stage = Join-Path $root "_stage"
 
@@ -26,11 +26,11 @@ if ($LASTEXITCODE -ne 0) {
 
 Write-Host "==> 打包单文件 exe" -ForegroundColor Cyan
 # --runtime-tmpdir . : 解压到 exe 所在目录，绕开受限的 %TEMP%
-New-Item -ItemType Directory -Force -Path $dist | Out-Null
+New-Item -ItemType Directory -Force -Path $outDir | Out-Null
 python -m PyInstaller --onefile --console --clean --noconfirm `
     --name "nikke-hosts-tool" --runtime-tmpdir "." `
     --icon (Join-Path $root "assets\app.ico") `
-    --distpath $dist --workpath $work --specpath $work `
+    --distpath $outDir --workpath $work --specpath $work `
     (Join-Path $tool "nikke_ping_tool.py")
 
 Write-Host "==> 准备嵌入式 Python" -ForegroundColor Cyan
@@ -50,11 +50,11 @@ Copy-Item (Join-Path $tool "nikke_ping_tool.py") $stage -Force
 Copy-Item (Join-Path $tool "python")          $stage -Recurse -Force
 Copy-Item (Join-Path $root "docs\使用说明.txt") $stage -Force -ErrorAction SilentlyContinue
 
-$zipPath = Join-Path $dist "nikke-hosts-tool.zip"
+$zipPath = Join-Path $outDir "nikke-hosts-tool.zip"
 if (Test-Path $zipPath) { Remove-Item $zipPath -Force }
 Compress-Archive -Path (Join-Path $stage "*") -DestinationPath $zipPath -CompressionLevel Optimal
 Remove-Item $stage -Recurse -Force
 Remove-Item $work -Recurse -Force -ErrorAction SilentlyContinue
 
 Write-Host "==> 完成" -ForegroundColor Green
-Get-ChildItem $dist | Select-Object Name, @{n = "MB"; e = { [math]::Round($_.Length / 1MB, 1) } } | Format-Table -AutoSize
+Get-ChildItem $outDir | Select-Object Name, @{n = "MB"; e = { [math]::Round($_.Length / 1MB, 1) } } | Format-Table -AutoSize
