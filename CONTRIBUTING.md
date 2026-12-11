@@ -16,6 +16,15 @@
 
 ## 改代码
 
+### 先装预提交钩子（一次即可）
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\install-hooks.ps1
+```
+
+之后每次 `git commit` 都会自动检查：密钥泄露、超大文件、Python 语法、文件名大小写冲突。
+检查不通过会阻止提交，用 `git commit --no-verify` 可临时跳过（不推荐）。
+
 主程序只有一个文件 `ping-tool/nikke_ping_tool.py`，改完请自测：
 
 ```powershell

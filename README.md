@@ -110,6 +110,9 @@ nikke-hosts-tool/
 ├── assets/
 │   ├── app.ico               应用图标（7 个尺寸，16~256）
 │   └── icon-source.png       图标源素材
+├── scripts/
+│   ├── hooks/pre-commit      提交前检查（密钥/大文件/语法）
+│   └── install-hooks.ps1     一键安装钩子到 .git/hooks/
 ├── docs/
 │   ├── 使用说明.txt           给普通用户的图文说明
 │   ├── CHANGELOG-2026-11.md  排查与变更记录
@@ -117,15 +120,36 @@ nikke-hosts-tool/
 │   ├── results/              机器可读结果（JSON/CSV）
 │   └── frames/               原始教程视频的关键帧
 ├── build.ps1                 一键打包 exe + zip
+├── .gitattributes            换行符与可执行位规则
 ├── CONTRIBUTING.md
 ├── LICENSE
 └── README.md
 ```
 
-> **不进仓库的部分**（都在 `.gitignore` 里）：
+> **不进仓库的部分**（`.gitignore` 排除）：
 > - `release/` — 发布产物 19 MB，走 GitHub Releases 分发
 > - `ping-tool/python/` — 内嵌运行时 21 MB，`build.ps1` 首次构建时自动下载
-> - `scripts/` — 本地预提交钩子，开发者自用
+
+## 开发者：安装预提交钩子
+
+钩子源码在 `scripts/hooks/pre-commit`，clone 后执行一次即可启用：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\install-hooks.ps1
+```
+
+之后每次 `git commit` 会自动拦截：
+
+- 密钥 / Token / 密码 / 邮箱 / 内网 IP / 本机路径
+- 超过 1 MB 的二进制文件
+- Python 语法错误
+- 仅大小写不同的文件名冲突
+
+临时跳过用 `git commit --no-verify`。
+
+> 钩子本身放在 `.git/hooks/` 不会进版本控制，所以要在仓库里留一份源码（`scripts/hooks/`），
+> 这是社区通用做法。`.gitattributes` 已规定钩子用 LF 换行，避免 Windows 检出后
+> `#!/usr/bin/env python` 变成 `python\r` 在 Linux 上失效。
 
 ## 自行构建
 
