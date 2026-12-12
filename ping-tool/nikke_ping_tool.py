@@ -31,7 +31,8 @@ else:
 HOSTS = os.environ.get("NIKKE_TOOL_HOSTS") or r"C:\Windows\System32\drivers\etc\hosts"
 HOSTS_BAK_DIR = os.path.join(BASE, "backup")
 RECOMMENDED = os.path.join(BASE, "hosts-recommended.txt")
-LATENCY_ROUNDS = 3
+LATENCY_ROUNDS = 4        # 计入统计的测量次数
+LATENCY_WARMUP = 1        # 预热次数（不计入结果，排除冷启动）
 LATENCY_TIMEOUT = 1.5
 SPEED_BYTES = 2 * 1024 * 1024
 SPEED_SAMPLES = 2
@@ -116,15 +117,23 @@ def system_ips(domain):
         return []
 
 
-def tcp_ms(ip, port=443, rounds=LATENCY_ROUNDS):
+def tcp_ms(ip, port=443, rounds=LATENCY_ROUNDS, warmup=LATENCY_WARMUP):
+    """测 TCP 443 建连耗时，返回最小值（毫秒）。
+
+    先做 warmup 次预热并丢弃，再测 rounds 次取最优。
+    预热的意义：第一次建连往往包含 DNS/路由缓存未命中的额外开销，
+    实测会虚高 50%~100%，不排除会误导选 IP。
+    """
     best = None
-    for _ in range(rounds):
+    total = warmup + rounds
+    for i in range(total):
         s = None
         t0 = time.perf_counter()
         try:
             s = socket.create_connection((ip, port), timeout=LATENCY_TIMEOUT)
             dt = int((time.perf_counter() - t0) * 1000)
-            best = dt if best is None else min(best, dt)
+            if i >= warmup:                       # 预热轮不计入
+                best = dt if best is None else min(best, dt)
         except Exception:
             pass
         finally:
@@ -273,11 +282,16 @@ def read_cache():
 
 
 def write_cache(path):
+    """缓存资源路径。只缓存「像大文件」的路径 —— 版本号 txt 之类写进去
+    下次必然测速失败，反而污染缓存。"""
+    if not is_big_file(path):
+        return False
     try:
         with open(SPEED_CACHE, "w", encoding="utf-8") as f:
             f.write(path + "\n")
+        return True
     except Exception:
-        pass
+        return False
 
 
 def game_install_dir():
@@ -322,7 +336,8 @@ def scan_logs_for(pattern, extra_dirs=()):
 
 
 def find_asset_url():
-    """从日志里找当前正在使用的最大资源文件（判断资源走哪个 CDN）。"""
+    """从日志里找当前正在使用的最大资源文件（判断资源走哪个 CDN）。
+    返回 (size, host, path) 或 None。"""
     logdir = os.path.join(os.environ.get("USERPROFILE", ""), "AppData", "LocalLow", "com.proximabeta", "NIKKE")
     best = None
     for name in ("Player.log", "Player-prev.log"):
@@ -342,34 +357,78 @@ def find_asset_url():
     return best
 
 
+def speed_target_asset():
+    """测速目标：游戏当前真实的资源 CDN。
+    返回 {"host","path","size","kind":"asset"} 或 None。
+    这是首选 —— 游戏下什么，就测什么，永远是真实下载通道。"""
+    asset = find_asset_url()
+    if not asset:
+        return None
+    size, host, path = asset
+    try:
+        ip = socket.gethostbyname(host)
+    except Exception:
+        return None
+    if not download_once(ip, host, path):
+        return None
+    return {"host": host, "path": path, "size": size, "kind": "asset"}
+
+
+def speed_target_cloud():
+    """测速目标：cloud.nikke-kr.com 的资源路径（缓存或日志）。
+    返回 {"host","path","kind":"cloud"} 或 None。"""
+    p = find_catalog_path()
+    if p:
+        return {"host": "cloud.nikke-kr.com", "path": p, "kind": "cloud"}
+    return None
+
+
+def show_target_info(kind, host, size=None, kbps=None):
+    """打印当前测速通道的说明，让用户一眼知道程序在测什么。"""
+    if kind == "asset":
+        extra = ""
+        if size:
+            extra = "（样本 %.1f MB" % (size / 1048576)
+            if kbps:
+                extra += "，实测 %d KB/s，整包约 %d 秒" % (kbps, int(size / 1024 / max(kbps, 1)))
+            extra += "）"
+        print("  测速通道: 游戏实际 CDN  [%s]%s" % (host, extra))
+        print("            ↑ 从游戏日志抓到的真实下载地址，最贴近你实际更新时的速度")
+    else:
+        print("  测速通道: cloud.nikke-kr.com  (备用通道)")
+        print("            ↑ 游戏主通道抓不到时使用，路径: %s" % (host[:60] if len(host) > 60 else host))
+
+
 def report_asset_speed():
     """没有 cloud 路径时，至少报一下游戏真实资源 CDN 现在有多快。"""
     asset = find_asset_url()
     if not asset:
         return
     size, host, path = asset
-    if host.endswith("nikke-kr.com"):
-        return
     try:
         ip = socket.gethostbyname(host)
     except Exception:
         return
     kbps = download_once(ip, host, path)
     if kbps:
-        print("  参考：游戏当前资源走 %s，实测 %d KB/s（%.1f MB 的包约 %d 秒）"
-              % (host, kbps, size / 1048576, int(size / 1024 / max(kbps, 1))))
+        show_target_info("asset", host, size, kbps)
     else:
-        print("  参考：游戏当前资源走 %s（速度没测出来）" % host)
+        print("  测速通道: 游戏实际 CDN  [%s]（速度没测出来）" % host)
 
 
 def find_catalog_path():
-    """找一个可用的 cloud.nikke-kr.com 资源路径：缓存 → 玩家日志 → 启动器日志。"""
+    """找一个可用的 cloud.nikke-kr.com 资源路径：缓存 → 玩家日志 → 启动器日志。
+
+    注意：日志里常见的只有 latest-6xx.txt 这类小版本号文件（几百字节），
+    能证明 cloud 可用，但没法用来测速。所以这里会优先挑「看起来是大文件」的路径
+    （catalog.ndb / .bundle / .pak 等），实在没有才退回 txt。"""
     cached = read_cache()
     if cached:
-        if path_works(cached):
+        if path_works(cached) and is_big_file(cached):
             print("  使用已缓存的资源路径（验证通过）：%s" % cached[:70])
             return cached
-        print("  缓存的资源路径已失效（多半是游戏更新换版本了），继续找...")
+        # 缓存里是小文件或已失效，继续往下找
+        print("  缓存的资源路径已失效或不适合测速（游戏可能更新了版本），继续找...")
 
     install = game_install_dir()
     extra = []
@@ -379,49 +438,177 @@ def find_catalog_path():
             if os.path.isdir(d):
                 extra.append(d)
 
-    p = scan_logs_for(r"https://cloud\.nikke-kr\.com(/[^\s'\"]+)", extra)
-    if p and path_works(p):
-        write_cache(p)
-        print("  已从日志找到资源路径并缓存：%s" % p[:70])
-        return p
+    # 收集所有出现过的 cloud 路径，按「像不像大文件」排序
+    candidates = scan_logs_for_all(r"https://cloud\.nikke-kr\.com(/[^\s'\"]+)", extra)
+    # 大文件优先
+    candidates.sort(key=lambda p: (0 if is_big_file(p) else 1, -len(p)))
+    for p in candidates:
+        if path_works(p):
+            if is_big_file(p):
+                write_cache(p)
+                print("  已从日志找到资源路径并缓存：%s" % p[:70])
+            else:
+                print("  从日志找到 cloud 路径（版本号文件，仅证明服务可用，不用于测速）：%s" % p[:60])
+            return p
     return None
 
 
-def pick_cloud_path():
-    found = find_catalog_path()
-    if found:
-        return found
-    print("  ! 没能确定资源路径 —— 下载测速会被跳过，本次只按延迟排序。")
-    report_asset_speed()
+def is_big_file(path):
+    """判断路径看起来是不是一个能用来测速的大文件。"""
+    low = path.lower()
+    for ext in (".ndb", ".bundle", ".pak", ".assetbundle", ".zip", ".bin", ".dat", ".pck"):
+        if ext in low:
+            return True
+    # txt / json / xml 这类多半是清单或版本号，别用
+    for ext in (".txt", ".json", ".xml", ".ini"):
+        if low.endswith(ext):
+            return False
+    return False
+
+
+def scan_logs_for_all(pattern, extra_dirs=()):
+    """在日志里找所有匹配的路径，返回去重后的列表（按文件修改时间新的优先）。"""
+    files = []
+    logdir = os.path.join(os.environ.get("USERPROFILE", ""), "AppData", "LocalLow", "com.proximabeta", "NIKKE")
+    for name in ("Player.log", "Player-prev.log"):
+        p = os.path.join(logdir, name)
+        if os.path.exists(p):
+            files.append(p)
+    for d in extra_dirs:
+        for dp, _, fn in os.walk(d):
+            for f in fn:
+                if f.lower().endswith(".log"):
+                    files.append(os.path.join(dp, f))
+    found = []
+    for p in files:
+        try:
+            if os.path.getsize(p) > 30 * 1024 * 1024:
+                continue
+            with open(p, "r", encoding="utf-8", errors="replace") as f:
+                text = f.read()
+            found.extend(re.findall(pattern, text))
+        except Exception:
+            pass
+    return list(dict.fromkeys(found))
+
+
+def pick_speed_target():
+    """决定下载测速怎么测。返回 {"cloud": {...}|None, "asset_info": {...}|None}
+
+    重要背景（2026-12-12 实测确认）：
+      - cloud.nikke-kr.com 是【启动必需】的。游戏第 4/7 步
+        "Catalogue resources path upgrade" 要靠它拿资源清单，
+        这条被注释掉就会卡 4/7 并弹「系统错误」。
+      - 但它的清单是动态生成的，日志里只有 latest-6xx.txt 这种小版本号文件，
+        没有可用来测速的大文件。
+      - 资源本体（assetbundle）走的是 myqcloud 等 CDN，
+        那部分由游戏自己解析，不在 hosts 里，改不动。
+
+    所以：
+      - cloud 这条【只能按延迟 + 证书选】，这是唯一可行的依据
+      - 若用户手动提供了 cloud 大文件路径，则用来测速
+      - 顺便报告游戏实际 CDN 是什么（纯参考）
+    """
+    result = {"cloud": None, "asset_info": None}
     print()
-    print("  1) 继续检测（不测下载速度，只按延迟排）")
-    print("  2) 粘一个资源链接，恢复下载测速")
+
+    # ---- 先自动找 cloud 路径（能拿到就用，拿不到不影响）----
+    cloud_path = find_catalog_path()
+    if cloud_path and is_big_file(cloud_path):
+        try:
+            k = download_once(socket.gethostbyname("cloud.nikke-kr.com"), "cloud.nikke-kr.com", cloud_path)
+        except Exception:
+            k = None
+        if k:
+            print("  测速路径: cloud.nikke-kr.com  [%s]" % cloud_path[:60])
+            print("            实测 %d KB/s —— 会用它给 cloud 这条的候选 IP 排速度" % k)
+            result["cloud"] = {"host": "cloud.nikke-kr.com", "path": cloud_path, "kind": "cloud"}
+    elif cloud_path:
+        # 只有版本号 txt：证明 cloud 存活，但无测速价值
+        pass
+    else:
+        print("  cloud.nikke-kr.com 在日志里没找到任何路径")
+
+    # ---- 报告游戏实际 CDN（纯参考）----
+    asset = find_asset_url()
+    if asset:
+        size, host, path = asset
+        try:
+            k = download_once(socket.gethostbyname(host), host, path)
+        except Exception:
+            k = None
+        if k:
+            print()
+            print("  参考信息: 游戏资源实际走 [%s]" % host)
+            print("            实测 %d KB/s（样本 %.1f MB）—— 这条由游戏自己解析，改 hosts 影响不到"
+                  % (k, size / 1048576))
+            result["asset_info"] = {"host": host, "kbps": k, "size": size}
+
+    print()
+    print("  说明: cloud.nikke-kr.com 是启动必需（第 4/7 步要靠它拿资源清单），")
+    print("        但它没有固定的大文件可供测速，所以这条按【延迟 + 证书】选。")
+
+    if result["cloud"]:
+        return result
+
+    # ---- 手动兜底 ----
+    print()
+    print("  1) 继续检测（cloud 按延迟选）")
+    print("  2) 手动提供一个 cloud.nikke-kr.com 的大文件路径，用于测速")
     print("  0) 直接退出")
     sel = ask("  请选择 [1]: ", "1").strip() or "1"
     if sel == "0":
         raise SystemExit(0)
     if sel == "2":
-        raw = ask("  链接: ")
-        m = re.search(r"cloud\.nikke-kr\.com(/[^\s\"']+)", raw)
+        print()
+        print("  要粘的是 cloud.nikke-kr.com 上的【资源文件路径】，不是版本号 txt。")
+        print("  例如：/prdenv/154-xxxxxxxx/StandaloneWindows64/pck/core/xxx/catalog.ndb")
+        print("  提示：以 / 开头，包含 prdenv 和版本号目录。")
+        raw = ask("  路径或完整URL: ").strip()
+        m = re.search(r"cloud\.nikke-kr\.com(/[^\s\"']+)|^(/[^\s\"']+)$", raw)
         if m:
-            path = m.group(1)
-            if path_works(path):
-                write_cache(path)
-                print("  链接有效，已写入 speed_path.txt，下次不用再填。")
-                return path
-            print("  ! 这个链接也访问不了（可能版本号已经变了），继续检测，只按延迟排序。")
+            p = m.group(1) or m.group(2)
+            try:
+                k = download_once(socket.gethostbyname("cloud.nikke-kr.com"), "cloud.nikke-kr.com", p)
+                if k:
+                    print("  有效！实测 %d KB/s，已用于测速。" % k)
+                    write_cache(p)
+                    result["cloud"] = {"host": "cloud.nikke-kr.com", "path": p, "kind": "cloud"}
+                    return result
+                print("  ! 路径能访问但没有数据返回（可能是很小的文件）")
+            except Exception as e:
+                print("  ! 测试失败：%s" % e)
         else:
-            print("  ! 没认出链接格式，继续检测，只按延迟排序。")
+            print("  ! 没认出格式 —— 需要以 / 开头的路径，或含 cloud.nikke-kr.com 的完整 URL")
+        print("  → 继续检测，cloud 按延迟排")
     print("  → 继续检测...")
-    return None
+    return result
 
 
 # ---------- 检测流程 ----------
 
-def scan(domains, do_speed=False, speed_path=None):
+def scan(domains, do_speed=False, targets=None):
+    """targets: pick_speed_target() 的返回值。
+
+    测速规则：
+      - 只有 cloud.nikke-kr.com 这条适合按速度排（如果有可用路径）
+      - 其它域名（主域名/网关/cos-dev）按延迟 + 证书选，
+        因为资源的实际 CDN 由游戏自己解析，改 hosts 只能影响「连哪台边缘节点」，
+        延迟才是可靠依据。
+    """
+    if targets is None:
+        targets = {"cloud": None, "asset_info": None}
     detail = {}
     for idx, (domain, role, need_speed) in enumerate(domains, 1):
         print("\n[%d/%d] %s  (%s)" % (idx, len(domains), domain, role))
+
+        # 只有 cloud 用测速；且必须用的是它自己的路径
+        chan = None
+        if do_speed and need_speed and domain.lower() == "cloud.nikke-kr.com":
+            chan = targets.get("cloud")
+            if not chan:
+                print("      （没有 cloud 大文件路径，按延迟 + 证书选）")
+
         cands = list(dict.fromkeys(system_ips(domain) + SEEDS.get(domain, [])))
         rows = []
         for ip in cands:
@@ -443,19 +630,18 @@ def scan(domains, do_speed=False, speed_path=None):
                 if chain == "OK":
                     cert_txt, cert_state = "OK", "ok"
                 else:
-                    # 证书链有问题（过期/不受信）：游戏会直接拒绝，绝不能选
                     cert_txt, cert_state = chain, "invalid"
                     cert_note = ("  ← %s" % note) if note else ""
                     ok = False
             line = "      %-16s %4dms  证书%s%s%s" % (ip, ms, cert_txt, cert_note, marker)
             kbps = None
             kbps_samples = []
-            if do_speed and need_speed and ok:
-                kbps, kbps_samples = download_kbps(ip, domain, speed_path)
+            if chan and ok:
+                kbps, kbps_samples = download_kbps(ip, chan["host"], chan["path"])
                 if kbps:
-                    line += "  %d KB/s" % kbps
+                    line += "  下载 %d KB/s" % kbps
                     if len(kbps_samples) > 1:
-                        line += "  (采样 %s)" % "/".join(str(x) for x in kbps_samples)
+                        line += " (采样 %s)" % "/".join(str(x) for x in kbps_samples)
             print(line)
             rows.append({"ip": ip, "ms": ms, "cert": cert_state,
                          "kbps": kbps, "samples": kbps_samples})
@@ -747,7 +933,11 @@ def check_defaults(targets, speed_path=None):
                 cert_txt = chain
                 cert_note = ("  ← %s" % note) if note else ""
         kbps = None
-        if speed_path and domain in ("cloud.nikke-kr.com", "cos-dev.nikke-kr.com") and cert_txt == "OK":
+        # 体检语义：测这条记录自己 IP 上、对应该域名的速度
+        # 下载类域名（cloud / cos-dev / 实际 CDN）才测，其它只测延迟
+        is_download = (domain in ("cloud.nikke-kr.com", "cos-dev.nikke-kr.com")
+                       or "myqcloud.com" in domain or "gamenative" in domain)
+        if is_download and cert_txt == "OK" and speed_path:
             kbps = download_once(ip, domain, speed_path)
         print("%-28s %-16s %6s %5dms %7s %12s%s"
               % (domain, ip, src, ms, cert_txt, ("%d KB/s" % kbps) if kbps else "-", cert_note))
@@ -894,8 +1084,8 @@ def do_restore(payload):
 
 def handle_choice(choice):
     if choice == "1":
-        path = pick_cloud_path()
-        detail = scan(DOMAINS, do_speed=True, speed_path=path)
+        target = pick_speed_target()
+        detail = scan(DOMAINS, do_speed=True, targets=target)
         show_summary(detail)
         write_recommended(detail)
         if ask("\n现在写入 hosts 吗？(y/N): ").lower() == "y":
@@ -919,8 +1109,8 @@ def handle_choice(choice):
             print("没有选中任何域名")
             return
         chosen = [DOMAINS[i] for i in idxs]
-        path = pick_cloud_path() if any(c[2] for c in chosen) else None
-        detail = scan(chosen, do_speed=bool(path), speed_path=path)
+        target = pick_speed_target() if any(c[2] for c in chosen) else None
+        detail = scan(chosen, do_speed=bool(target and target.get("cloud")), targets=target)
         show_summary(detail)
         write_recommended(detail)
         if ask("\n现在写入 hosts 吗？(y/N): ").lower() == "y":
@@ -940,15 +1130,16 @@ def handle_choice(choice):
         restore_backup()
     elif choice == "7":
         targets = load_default_targets()
-        path = None
+        speed_path = None
         if any(d in ("cloud.nikke-kr.com", "cos-dev.nikke-kr.com") for d, _, _ in targets):
+            # 体检模式下，测的是「记录自身 IP」上的下载速度，需要一个资源路径
             cached = read_cache()
             if cached and path_works(cached):
-                path = cached
-                print("\n  用缓存的资源路径测下载速度：%s" % cached[:60])
+                speed_path = cached
+                print("\n  下载域名会用缓存路径测速：%s" % cached[:60])
             else:
-                print("\n  没有可用的资源路径，下载域名只测延迟（不影响结论）")
-        check_defaults(targets, path)
+                print("\n  没有可用的资源路径，下载域名只测延迟（不影响其它结论）")
+        check_defaults(targets, speed_path)
     else:
         print("没有这个选项。")
 
