@@ -292,6 +292,15 @@ class SpeedPathTest(unittest.TestCase):
             self.assertEqual(tool.pick_speed_target(),
                              {"cloud": None, "asset_info": None})
 
+    def test_historical_speed_path_is_reference_only(self):
+        with mock.patch.object(tool, "find_catalog_path",
+                               return_value=tool.DEFAULT_CLOUD_PATHS[0]), \
+                mock.patch.object(tool, "find_asset_url", return_value=None), \
+                mock.patch.object(tool, "download_host", return_value=(V4, 100)), \
+                contextlib.redirect_stdout(io.StringIO()):
+            result = tool.pick_speed_target()
+        self.assertFalse(result["cloud"]["reliable"])
+
 
 class HostsParseTest(BaseTest):
     def test_parse_ipv4_ipv6_and_comment(self):
@@ -562,6 +571,17 @@ class SelectionTest(BaseTest):
         self.assertEqual(detail[DOMAIN]["best"], V6)
         self.assertEqual(detail[DOMAIN]["best_v4"], V4)
         self.assertEqual(detail[DOMAIN]["best_v6"], V6)
+
+
+    def test_speed_precheck_includes_both_families(self):
+        rows = [
+            {"ip": V4, "family": 4, "ms": 20, "cert": "ok", "kbps": None},
+            {"ip": "43.174.12.99", "family": 4, "ms": 30, "cert": "ok", "kbps": None},
+            {"ip": V6, "family": 6, "ms": 220, "cert": "ok", "kbps": None},
+        ]
+        got = [r["ip"] for r in tool.speed_precheck_rows(rows, {V4})]
+        self.assertIn(V4, got)
+        self.assertIn(V6, got)
 
 
 if __name__ == "__main__":

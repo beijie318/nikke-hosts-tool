@@ -46,7 +46,7 @@ LATENCY_TIMEOUT = 1.5
 SPEED_BYTES = 2 * 1024 * 1024
 SPEED_SAMPLES = 2
 SPEED_TIME_CAP = 6
-SPEED_TOP_N = 3
+SPEED_TOP_PER_FAMILY = 2
 LATENCY_TOP_N = 6
 MAX_CHECK_PER_FAMILY = 8
 QUICK_SPEED_BYTES = 256 * 1024
@@ -1159,7 +1159,7 @@ def find_catalog_path():
     for p in DEFAULT_CLOUD_PATHS:
         if path_works(p) and is_big_file(p):
             write_cache(p)
-            print("  使用内置资源路径（验证通过）：%s" % p[:70])
+            print("  使用内置历史路径（可能不是当前版本，仅作边缘吞吐参考）：%s" % p[:70])
             return p
     if fallback:
         print("  从日志找到 cloud 路径（版本号文件，仅证明服务可用，不用于测速）：%s"
@@ -1231,9 +1231,16 @@ def pick_speed_target():
     if cloud_path and is_big_file(cloud_path):
         _, k = download_host("cloud.nikke-kr.com", cloud_path)
         if k:
+            historical = cloud_path in DEFAULT_CLOUD_PATHS
             print("  测速路径: cloud.nikke-kr.com  [%s]" % cloud_path[:60])
-            print("            实测 %d KB/s —— 会用它给 cloud 这条的候选 IP 排速度" % k)
-            result["cloud"] = {"host": "cloud.nikke-kr.com", "path": cloud_path, "kind": "cloud"}
+            if historical:
+                print("            实测 %d KB/s —— 仅作 CDN 边缘吞吐参考，不参与最终排序" % k)
+                print("            注意: 这是内置历史路径，不是当前游戏版本；")
+                print("            不代表本次更新包的实际速度；最终按延迟 + 证书选。")
+            else:
+                print("            实测 %d KB/s —— 会用它给 cloud 这条的候选 IP 排速度" % k)
+            result["cloud"] = {"host": "cloud.nikke-kr.com", "path": cloud_path,
+                               "kind": "cloud", "reliable": not historical}
     elif cloud_path:
         # 只有版本号 txt：证明 cloud 存活，但无测速价值
         pass
@@ -1443,6 +1450,19 @@ def cert_check(ip, domain):
     return result
 
 
+def speed_precheck_rows(rows, seed_ips):
+    """下载粗测候选：每个地址族各取延迟最低的几条，再补已知种子。"""
+    out = []
+    for fam in (4, 6):
+        fam_rows = [r for r in rows if r["family"] == fam]
+        fam_rows.sort(key=lambda r: r["ms"])
+        out.extend(fam_rows[:SPEED_TOP_PER_FAMILY])
+    for row in rows:
+        if row["ip"] in seed_ips and row not in out:
+            out.append(row)
+    return out
+
+
 def scan(domains, do_speed=False, targets=None):
     """targets: pick_speed_target() 的返回值。
 
@@ -1585,12 +1605,8 @@ def scan(domains, do_speed=False, targets=None):
         # 下载测速两段式：先 256KB 粗测筛掉慢节点，再对最快的几条做完整 2MB×2
         if chan:
             good_rows = [r for r in rows if r["cert"] == "ok" and r["ms"] is not None]
-            ranked = sorted(good_rows, key=lambda r: r["ms"])
-            speed_rows = ranked[:SPEED_TOP_N]
             seed_ips = set(SEEDS.get(domain, [])[:1])
-            for row in good_rows:
-                if row["ip"] in seed_ips and row not in speed_rows:
-                    speed_rows.append(row)
+            speed_rows = speed_precheck_rows(good_rows, seed_ips)
 
             quick_speed = []
             for row in speed_rows:
@@ -1601,7 +1617,12 @@ def scan(domains, do_speed=False, targets=None):
                     quick_speed.append((kbps, row))
             quick_speed.sort(key=lambda item: item[0], reverse=True)
 
+            # 完整测速：总榜前 2 + 每个地址族各 1 条 + 已知种子，保证 IPv6 不会被全部跳过
             final_rows = [row for _, row in quick_speed[:2]]
+            for fam in (4, 6):
+                fam_rows = [row for _, row in quick_speed if row["family"] == fam]
+                if fam_rows and fam_rows[0] not in final_rows:
+                    final_rows.append(fam_rows[0])
             for _, row in quick_speed:
                 if row["ip"] in seed_ips and row not in final_rows:
                     final_rows.append(row)
@@ -1615,10 +1636,14 @@ def scan(domains, do_speed=False, targets=None):
                     if len(samples) > 1:
                         extra += " (采样 %s)" % "/".join(str(x) for x in samples)
                     print("      %-*s%s" % (width, ip_label(row["ip"]), extra))
+            if not chan.get("reliable", True):
+                print("      （历史测速路径只作参考，最终按延迟 + 证书排序）")
 
         # 选：证书对得上优先，其次有吞吐看吞吐，否则看延迟
         good = [r for r in rows if r["cert"] == "ok" and r["ms"] is not None]
-        if do_speed and any(r["kbps"] for r in good):
+        use_speed = (chan and chan.get("reliable", True)
+                     and any(r["kbps"] for r in good))
+        if do_speed and use_speed:
             good.sort(key=lambda r: (-(r["kbps"] or 0), r["ms"]))
         else:
             good.sort(key=lambda r: r["ms"])
