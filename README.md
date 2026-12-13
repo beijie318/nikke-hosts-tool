@@ -11,6 +11,13 @@
 
 ---
 
+## 文档
+
+- [使用说明](docs/使用说明.txt)：普通用户操作步骤
+- [变更记录](docs/CHANGELOG.md)：0.3.0 ~ 0.6.1 功能变化
+- [文档索引](docs/README.md)：全部文档与历史归档
+- 当前发布：[0.6.1](https://github.com/irisuare/nikke-hosts-tool/releases/tag/0.6.1)
+
 ## 这个工具解决什么问题
 
 NIKKE 国际服的客户端连的是 `*.nikke-kr.com` 这类固定域名。有些地区直连 DNS 分到的节点很慢，
@@ -21,7 +28,7 @@ NIKKE 国际服的客户端连的是 `*.nikke-kr.com` 这类固定域名。有�
 | 选到延迟低但**根本不是游戏服务器**的 IP（证书已属于别的业务） | 校验证书 SAN，不匹配的直接排除 |
 | 选到证书**已过期 3 年**的 IP（SAN 能对上，但游戏拒绝登录） | 用系统根证书做完整链校验，过期单独标出 |
 | 下载域名按延迟选，结果**下资源只有 27 KB/s** | 下载域名单独测真实吞吐 |
-| 测一次就定论，撞上瞬间卡顿误判 | 延迟多次取优、速度两采样取最好 |
+| 测一次就定论，撞上瞬间卡顿误判 | 延迟多次取优；下载测速分单线程 / 4 线程，分别排名 |
 | 只测 IPv4，漏掉更快的 IPv6 边缘 | A / AAAA 一起测，按实测结果选一种写入（也可强制双栈） |
 
 ## 快速开始
@@ -326,12 +333,15 @@ nikke-hosts-tool/
 │   ├── hooks/pre-commit      提交前检查（密钥/大文件/语法）
 │   └── install-hooks.ps1     一键安装钩子到 .git/hooks/
 ├── docs/
+│   ├── README.md             文档索引
 │   ├── 使用说明.txt           给普通用户的图文说明
-│   ├── CHANGELOG-2026-11.md  排查与变更记录
-│   ├── CHANGELOG-2026-12.md  IPv6 / 双栈支持记录
-│   ├── logs/                 各次探测的完整输出
-│   ├── results/              机器可读结果（JSON/CSV）
-│   └── frames/               原始教程视频的关键帧
+│   ├── CHANGELOG.md          版本功能摘要（0.3.0 ~ 0.6.1）
+│   ├── archive/
+│   │   ├── CHANGELOG-2026-11.md  排查与变更详细记录
+│   │   └── CHANGELOG-2026-12.md  IPv6 / 双栈详细记录
+│   ├── logs/                 历史探测输出
+│   ├── results/              历史机器可读结果（JSON/CSV）
+│   └── frames/               历史教程视频的关键帧
 ├── build.ps1                 一键打包 exe + zip
 ├── .github/workflows/
 │   └── build.yml             云端测试 + 打包 + 发 Release
