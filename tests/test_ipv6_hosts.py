@@ -170,6 +170,16 @@ class DnsTest(unittest.TestCase):
             self.assertEqual(tool._DNS_DEAD, {"2400:3200::1"})
             self.assertEqual(tool._DNS_WORKING, "2400:3200:baba::1")
 
+    def test_system_ips_does_not_query_builtin_dns(self):
+        infos = [
+            (tool.socket.AF_INET, 0, 0, "", (V4, 443)),
+            (tool.socket.AF_INET6, 0, 0, "", (V6, 443, 0, 0)),
+        ]
+        with mock.patch.object(tool.socket, "getaddrinfo", return_value=infos), \
+                mock.patch.object(tool, "dns_lookup_all",
+                                  side_effect=AssertionError("不应查内置 DNS")):
+            self.assertEqual(tool.system_ips(DOMAIN), [V4, V6])
+
     def test_resolve_ips_uses_dns_fallback_per_family(self):
         def fake_lookup(domain, qtype):
             return [V4] if qtype == 1 else [V6]

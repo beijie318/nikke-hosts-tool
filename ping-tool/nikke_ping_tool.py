@@ -551,13 +551,8 @@ def dns_lookup_all(domain, qtype):
     return list(out)
 
 
-def resolve_ips(domain, family=socket.AF_UNSPEC):
-    """解析域名的全局地址（默认 A + AAAA，去重、按 v4 在前排序）。
-
-    系统解析（含 hosts）先跑，然后把内置的 IPv4 / IPv6 公共 DNS **全部**查一遍，
-    合并所有 A / AAAA。这样能发现不同 DNS 视角下的多个 CDN 边缘，也能绕过
-    本地 DNS 返回 127.0.0.1 / 0.0.0.1 的污染。
-    """
+def system_ips(domain, family=socket.AF_UNSPEC):
+    """只走系统解析（含 hosts），不查内置公共 DNS。"""
     domain = norm_domain(domain)
     out = []
     try:
@@ -571,7 +566,18 @@ def resolve_ips(domain, family=socket.AF_UNSPEC):
             continue
         if ip_is_usable(ip) and ip not in out:
             out.append(ip)
+    return out
 
+
+def resolve_ips(domain, family=socket.AF_UNSPEC):
+    """解析域名的全局地址（默认 A + AAAA，去重、按 v4 在前排序）。
+
+    系统解析（含 hosts）先跑，然后把内置的 IPv4 / IPv6 公共 DNS **全部**查一遍，
+    合并所有 A / AAAA。这样能发现不同 DNS 视角下的多个 CDN 边缘，也能绕过
+    本地 DNS 返回 127.0.0.1 / 0.0.0.1 的污染。
+    """
+    domain = norm_domain(domain)
+    out = system_ips(domain, family)
     want4 = family in (socket.AF_UNSPEC, socket.AF_INET)
     want6 = family in (socket.AF_UNSPEC, socket.AF_INET6)
     if want4:
@@ -1487,7 +1493,9 @@ def scan(domains, do_speed=False, targets=None):
                 print("      （没有 cloud 大文件路径，按延迟 + 证书选）")
 
         dns4, dns6, dynamic_v6 = prep[domain]
-        dns_all = set(dns4 + dns6)
+        system_all = set(system_ips(domain, socket.AF_INET)
+                         + system_ips(domain, socket.AF_INET6))
+        hosts = set(hosts_ips(domain))
         family = "CloudFront" if domain.lower() == "cloud.nikke-kr.com" else "EdgeOne"
         if dynamic_v6:
             print("      动态发现 %d 条 %s IPv6（已过证书校验）"
@@ -1501,7 +1509,7 @@ def scan(domains, do_speed=False, targets=None):
                       % (len(dynamic_v6), family))
             elif family == "EdgeOne":
                 print("      没有匹配该域名的 EdgeOne IPv6 候选，仍按 IPv4 检测")
-        raw_cands = (dns4 + dns6 + hosts_ips(domain)
+        raw_cands = (dns4 + dns6 + list(hosts)
                      + SEEDS.get(domain, []) + V6_SEEDS.get(domain, [])
                      + dynamic_v6)
         cands = []
@@ -1552,7 +1560,12 @@ def scan(domains, do_speed=False, targets=None):
                         lat_map[ip] = ms
 
         for ip in cands:
-            marker = " ← 当前 DNS" if ip in dns_all else ""
+            if ip in hosts:
+                marker = " ← hosts"
+            elif ip in system_all:
+                marker = " ← 系统 DNS"
+            else:
+                marker = ""
             if quick.get(ip) is None:
                 print("      %-*s 连接失败%s" % (width, ip_label(ip), marker))
                 continue

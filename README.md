@@ -117,8 +117,8 @@ jp-lobby.nikke-kr.com        v4 43.174.250.69      hosts   179ms      OK        
 
 1. **动态 CloudFront / EdgeOne IPv6 匹配**：每次检测都查当前边缘地址，逐个用目标证书
    验证后取最快几条。地址会漂移，所以不依赖一份写死的列表；动态失败时用内置兜底。
-2. **系统 DNS + 内置 IPv6 DNS 兜底**：系统解析拿不到可用 A / AAAA 时（本地 DNS 常见返回
-   `127.0.0.1` / `0.0.0.1`），自动用内置的公共 IPv6 DNS 再查一次，详见下一节。
+2. **系统 DNS + 全部内置公共 DNS**：系统解析先跑，再把内置的 IPv4 / IPv6 DNS
+   全部并行查一遍，合并 A / AAAA；本地 DNS 返回 `127.0.0.1` / `0.0.0.1` 时也能拿到真实边缘。
 3. **hosts 里已有的 IPv6 行**：菜单 1 / 2 / 3 会把它当候选重新测，不用担心手写的地址被忽略。
 4. **`ping-tool/ipv6-seeds.txt`**：菜单 9 → 2 添加，或手动编辑。格式：
 
@@ -355,7 +355,7 @@ powershell -ExecutionPolicy Bypass -File build.ps1
 
 工作流在 `.github/workflows/build.yml`，用 Windows runner：
 
-- **push / PR**：先跑 43 个单元测试，再打包 exe + zip
+- **push / PR**：先跑 44 个单元测试，再打包 exe + zip
 - **手动**：仓库 Actions → `build` → `Run workflow`
 - **打 tag**：任意 tag（`0.3.0` 或 `v0.3.0` 都行）都会额外创建 GitHub Release，
   自动附上 exe、zip 和 `SHA256SUMS.txt`
