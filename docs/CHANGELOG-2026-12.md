@@ -1,7 +1,7 @@
 # NIKKE 国际服 hosts 变更记录（IPv6 / 双栈）
 
 - 变更时间：2026-12-14
-- 版本：0.5.1（菜单 10 改测实际分片 + 多目标）
+- 版本：0.5.2（测速样本从 3 条扩到约 10 条）
 - 变更范围：`ping-tool/nikke_ping_tool.py`、`tools/` 下的探测脚本、README / 使用说明
 - 新增测试：`tests/test_ipv6_hosts.py`
 
@@ -229,6 +229,17 @@ https://cloud.nikke-kr.com/prdenv/154-b81bacd0d4/StandaloneWindows64/pck/core/15
 - 之后：最多 10 个 `Player.log` 里的 `sg-gamenative` 资源域名
 - 每个目标仍然比较系统 DNS / hosts / 其它 A 记录，512KB 抽样
 - 只提示、不自动写 hosts
+
+### 测速样本增加（0.5.2）
+
+之前完整测速只取「总榜前 2 + 每族最快 + 种子」，实际经常只有 3 条，IPv4 快时
+IPv6 也容易被挤掉。现在：
+
+- 256KB 粗测：每个地址族前 5 条（`SPEED_TOP_PER_FAMILY=5`）
+- 完整 2MB×2：总榜前 8 条 + 每个地址族各 1 条 + 已知种子
+  （`SPEED_FULL_TOP_N=8`）
+- 去重后通常测 8~10 条，IPv4 / IPv6 都覆盖
+- 代价是完整检测多花几秒到十几秒，但不会再只测 3 个
 
 ## 三、写入模式
 

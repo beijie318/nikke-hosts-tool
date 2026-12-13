@@ -48,7 +48,8 @@ LATENCY_TIMEOUT = 1.5
 SPEED_BYTES = 2 * 1024 * 1024
 SPEED_SAMPLES = 2
 SPEED_TIME_CAP = 6
-SPEED_TOP_PER_FAMILY = 2
+SPEED_TOP_PER_FAMILY = 5
+SPEED_FULL_TOP_N = 8
 LATENCY_TOP_N = 6
 MAX_CHECK_PER_FAMILY = 8
 QUICK_SPEED_BYTES = 256 * 1024
@@ -1811,8 +1812,8 @@ def scan(domains, do_speed=False, targets=None):
                     quick_speed.append((kbps, row))
             quick_speed.sort(key=lambda item: item[0], reverse=True)
 
-            # 完整测速：总榜前 2 + 每个地址族各 1 条 + 已知种子，保证 IPv6 不会被全部跳过
-            final_rows = [row for _, row in quick_speed[:2]]
+            # 完整测速：总榜前 8 + 每个地址族各 1 条 + 已知种子，样本更多，避免只测 3 个
+            final_rows = [row for _, row in quick_speed[:SPEED_FULL_TOP_N]]
             for fam in (4, 6):
                 fam_rows = [row for _, row in quick_speed if row["family"] == fam]
                 if fam_rows and fam_rows[0] not in final_rows:
