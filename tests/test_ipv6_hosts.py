@@ -428,16 +428,33 @@ class ResourceDiagnosticTest(BaseTest):
     def test_diagnose_reports_better_ip_without_writing(self):
         host = "sg-gamenative001-1300342648.file.myqcloud.com"
         alt = "43.174.12.99"
-        with mock.patch.object(tool, "find_resource_assets",
+        with mock.patch.object(tool, "find_current_chunk_path", return_value=None), \
+                mock.patch.object(tool, "find_resource_assets",
                                return_value=[(1000000, host, "/a.assetbundle")]), \
                 mock.patch.object(tool, "system_ips", return_value=[V4]), \
                 mock.patch.object(tool, "hosts_ips", return_value=[]), \
                 mock.patch.object(tool, "resolve_ips", return_value=[V4, alt]), \
                 mock.patch.object(tool, "quick_tcp", return_value=10), \
+                mock.patch.object(tool, "path_works", return_value=False), \
                 mock.patch.object(tool, "download_once",
                                   side_effect=lambda ip, *a, **k: 100 if ip == V4 else 200):
             tool.diagnose_resource_cdn()
         self.assertIn("发现比当前快", self._stdout.getvalue())
+
+    def test_diagnose_includes_current_chunk(self):
+        chunk = tool.CURRENT_CHUNK_PATHS[0]
+        with mock.patch.object(tool, "find_current_chunk_path", return_value=chunk), \
+                mock.patch.object(tool, "find_resource_assets", return_value=[]), \
+                mock.patch.object(tool, "system_ips", return_value=[V4]), \
+                mock.patch.object(tool, "hosts_ips", return_value=[]), \
+                mock.patch.object(tool, "resolve_ips", return_value=[V4]), \
+                mock.patch.object(tool, "quick_tcp", return_value=10), \
+                mock.patch.object(tool, "path_works", return_value=True), \
+                mock.patch.object(tool, "download_once", return_value=100):
+            tool.diagnose_resource_cdn()
+        out = self._stdout.getvalue()
+        self.assertIn("当前补包分片", out)
+        self.assertIn("chunk/e9", out)
 
 
 class HostsParseTest(BaseTest):

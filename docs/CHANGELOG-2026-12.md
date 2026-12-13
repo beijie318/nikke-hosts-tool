@@ -1,7 +1,7 @@
 # NIKKE 国际服 hosts 变更记录（IPv6 / 双栈）
 
 - 变更时间：2026-12-14
-- 版本：0.5.0（实际补包分片测速 + 加速方案）
+- 版本：0.5.1（菜单 10 改测实际分片 + 多目标）
 - 变更范围：`ping-tool/nikke_ping_tool.py`、`tools/` 下的探测脚本、README / 使用说明
 - 新增测试：`tests/test_ipv6_hosts.py`
 
@@ -219,6 +219,17 @@ https://cloud.nikke-kr.com/prdenv/154-b81bacd0d4/StandaloneWindows64/pck/core/15
 - 分片失效时回退 catalog / StaticData / 153 历史路径
 - 正文 `sg-gamenative` 仍不属于 cloud；菜单 10 只做只读诊断
 
+### 菜单 10 修复（0.5.1）
+
+之前菜单 10 只看 `Player.log` 里的 `sg-gamenative` 样本，而且固定只取前 3 个，
+所以看起来还是旧地址。现在改成：
+
+- 第 1 个目标：当前实际补包分片 `/chunk/<hash>.pak`（约 1.07GB）
+- 第 2~8 个目标：当前 7 个 catalog（core / dp / en / ja / saus / ko / fd）
+- 之后：最多 10 个 `Player.log` 里的 `sg-gamenative` 资源域名
+- 每个目标仍然比较系统 DNS / hosts / 其它 A 记录，512KB 抽样
+- 只提示、不自动写 hosts
+
 ## 三、写入模式
 
 新增 `config.json`（环境变量 `NIKKE_TOOL_IP_MODE` 可覆盖）：
@@ -278,7 +289,7 @@ Windows 按 RFC 6724 优先走 IPv6，新写的 IPv4 看起来成功但根本不
 2. 配置读写、IPv6 种子、hosts 行解析、映射解析、四种模式选择、
    单/双栈写入、旧 AAAA 清理、多域名行拆分、幂等性、BOM/GBK 注释保留、
    脏映射拒绝、方括号地址规范化、DNS 报文解析与兜底逻辑、CloudFront/EdgeOne
-   动态发现与缓存、自动测速路径、多 DNS 聚合、系统 DNS 标记、双栈测速、在线地址拉取、镜像回退、资源 CDN 诊断、实际分片测速：55 个单元测试全部通过
+   动态发现与缓存、自动测速路径、多 DNS 聚合、系统 DNS 标记、双栈测速、在线地址拉取、镜像回退、资源 CDN 诊断、实际分片测速：56 个单元测试全部通过
 3. 单元测试不联网、不写系统 hosts；每个用例在仓库下的临时目录里建独立 hosts
 4. IPv6 的 TCP / TLS 路径用公网 IPv6 做过实测：
    `2400:3200::1`（`dns.alidns.com`）延迟 49ms，SAN 匹配，严格链校验 `OK`

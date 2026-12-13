@@ -62,7 +62,7 @@ python ping-tool/nikke_ping_tool.py
 | 7 | 按默认地址检测：hosts 现有记录 + 内置 17 条，不依赖日志 | 约 20–40 秒 |
 | 8 | 返回菜单（操作结束时询问） | 立刻 |
 | 9 | IP 版本 / IPv6 设置：自动 / 仅 IPv4 / 仅 IPv6 / 双栈，添加 IPv6 候选，测内置 IPv6/IPv4 DNS，设置测速路径（可选） | 立刻 |
-| 10 | 资源包 CDN 诊断（只读）：比较 `sg-gamenative*.file.myqcloud.com` 的多个 A 记录，不写 hosts | 约 10~30 秒 |
+| 10 | 资源包 CDN 诊断（只读）：测当前补包分片 + 7 个当前 catalog + 最多 10 个日志资源域名的多个 A 记录，不写 hosts | 约 20~60 秒 |
 | 0 | 退出 | — |
 
 ## 检测结果的读法
@@ -215,9 +215,13 @@ IPv6 DNS）。本地 DNS 会返回 `240e:` 段的国内节点，那些节点对�
 
 ### 资源包 CDN 诊断（菜单 10）
 
-28GB 资源正文走 `sg-gamenative*.file.myqcloud.com`，不在常规 hosts 域名里。
-菜单 10 会从 `Player.log` 找实际使用的资源域名和样本路径，对同一域名的多个 A 记录
-做 512KB 抽样下载，比较：
+现在优先测**当前实际补包分片**，不再只测旧的 `sg-gamenative` 样本：
+
+1. 当前补包分片 `cloud.nikke-kr.com/.../chunk/<hash>.pak`（约 1.07GB）
+2. 当前 7 个 `catalog.ndb`（core / dp / en / ja / saus / ko / fd）
+3. 最多 **10 个** `Player.log` 里的 `sg-gamenative*.file.myqcloud.com` 资源域名
+
+每个目标对同一域名的多个 A 记录做 512KB 抽样下载，比较：
 
 - 系统 DNS 当前给的 IP
 - hosts 里已经写死的 IP
@@ -379,7 +383,7 @@ powershell -ExecutionPolicy Bypass -File build.ps1
 
 工作流在 `.github/workflows/build.yml`，用 Windows runner：
 
-- **push / PR**：先跑 55 个单元测试，再打包 exe + zip
+- **push / PR**：先跑 56 个单元测试，再打包 exe + zip
 - **手动**：仓库 Actions → `build` → `Run workflow`
 - **打 tag**：任意 tag（`0.3.0` 或 `v0.3.0` 都行）都会额外创建 GitHub Release，
   自动附上 exe、zip 和 `SHA256SUMS.txt`

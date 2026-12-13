@@ -967,8 +967,18 @@ CURRENT_CLOUD_PATHS = (
 CURRENT_CHUNK_BASE = (
     "/prdenv/154-b81bacd0d4/StandaloneWindows64/pck/core/154.8.b19"
 )
+CURRENT_PATCH_ROOT = "/prdenv/154-b81bacd0d4/StandaloneWindows64/pck"
 CURRENT_CHUNK_PATHS = (
     CURRENT_CHUNK_BASE + "/chunk/e96082245d6be914db81c23967d2fdbf.pak",
+)
+CURRENT_CATALOG_TARGETS = (
+    (27623175, CURRENT_CHUNK_BASE + "/catalog.ndb"),
+    (24772472, CURRENT_PATCH_ROOT + "/dp/5730e6f/catalog.ndb"),
+    (4949186, CURRENT_PATCH_ROOT + "/en/a567828/catalog.ndb"),
+    (5062562, CURRENT_PATCH_ROOT + "/ja/a567828/catalog.ndb"),
+    (31074, CURRENT_PATCH_ROOT + "/saus/75e3adc/catalog.ndb"),
+    (4902088, CURRENT_PATCH_ROOT + "/ko/a567828/catalog.ndb"),
+    (5592398, CURRENT_PATCH_ROOT + "/fd/5771db3/catalog.ndb"),
 )
 DEFAULT_CLOUD_PATHS = CURRENT_CLOUD_PATHS + (
     "/prdenv/153-b264a06854/StandaloneWindows64/pck/core/153.6.p12/catalog.ndb",
@@ -1118,7 +1128,7 @@ def scan_logs_for(pattern, extra_dirs=()):
     return found
 
 
-def find_resource_assets(logdir=None, limit=6):
+def find_resource_assets(logdir=None, limit=10):
     """从 Player 日志里找资源正文的 CDN 域名 + 样本路径。
 
     返回 [(size, host, path), ...]，按样本大小从大到小；只保留 myqcloud 资源域名。
@@ -2757,19 +2767,29 @@ def handle_choice(choice):
 
 
 def diagnose_resource_cdn():
-    """只读诊断：资源正文 CDN 的 DNS IP 是否有明显更快的选择。"""
+    """只读诊断：当前补包分片 + 资源正文 CDN 的 IP 是否有明显更快的选择。"""
     title("资源包 CDN 诊断（只读）")
-    print("  资源正文走 sg-gamenative*.file.myqcloud.com，不属于 hosts 常规域名。")
+    print("  先测当前实际补包分片（cloud.nikke），再测 Player.log 里的资源正文域名。")
     print("  这里只比较同一域名的多个 A 记录，不写入 hosts。")
     print()
-    assets = find_resource_assets()
-    if not assets:
-        print("  没从 Player.log 找到资源 URL。")
+
+    targets = []
+    chunk = find_current_chunk_path()
+    if chunk:
+        targets.append((1073712256, "cloud.nikke-kr.com", chunk, "当前补包分片"))
+    for size, catalog in CURRENT_CATALOG_TARGETS:
+        if path_works(catalog):
+            targets.append((size, "cloud.nikke-kr.com", catalog, "当前资源清单"))
+    for size, host, path in find_resource_assets(limit=10):
+        if not any(h == host and p == path for _, h, p, _ in targets):
+            targets.append((size, host, path, "日志资源"))
+    if not targets:
+        print("  没找到补包分片，也没从 Player.log 找到资源 URL。")
         print("  先启动游戏、让它下载/加载一次，再回来诊断。")
         return
 
-    for idx, (size, host, path) in enumerate(assets[:3], 1):
-        print("[%d] %s" % (idx, host))
+    for idx, (size, host, path, label) in enumerate(targets, 1):
+        print("[%d] %s  (%s)" % (idx, host, label))
         print("    样本: %.2f MB  %s" % (size / 1048576.0, path[:70]))
         sys_ips = set(system_ips(host, socket.AF_INET))
         cur_hosts = set(hosts_ips(host))
@@ -2821,8 +2841,8 @@ def diagnose_resource_cdn():
             print("    → 没有可用的当前 IP 对照，仅列出候选。")
         print()
 
-    print("  说明: 这是 512KB 抽样，不代表 28GB 全程；腾讯云调度通常已经选就近节点。")
-    print("        分片域名可能有多个，换 IP 收益不稳定，工具不会自动写入。")
+    print("  说明: 这是 512KB 抽样，不代表 29.8GB 补包/28GB 正文全程；")
+    print("        当前补包分片走 cloud.nikke，hosts 优选有效；正文 sg-gamenative 仍只作诊断。")
 
 
 def main():

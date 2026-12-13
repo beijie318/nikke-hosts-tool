@@ -88,11 +88,12 @@ NIKKE hosts 辅助工具 —— 使用说明
    不会把几十条地址逐条等满超时。
 
 九、资源包 CDN 诊断（菜单 10）
-   28GB 资源正文走 sg-gamenative*.file.myqcloud.com，不属于常规 hosts。
-   菜单 10 会从 Player.log 找当前资源域名/样本，对同一域名的多个 A 记录
-   做 512KB 抽样下载，比较系统 DNS、hosts 现有 IP 和其它候选。
+   菜单 10 先测当前实际补包分片（cloud.nikke 的 /chunk/<hash>.pak，约 1.07GB），
+   再测当前 7 个 catalog.ndb（core/dp/en/ja/saus/ko/fd），最后测最多 10 个
+   Player.log 里的 sg-gamenative*.file.myqcloud.com 资源域名；每个目标对同一域名的
+   多个 A 记录做 512KB 抽样下载，比较系统 DNS、hosts 现有 IP 和其它候选。
    只有某个 IP 比当前快 20% 以上才会提示可以手动写 hosts 试；
-   工具不会自动写。抽样不代表 28GB 全程，腾讯云通常已经选就近节点。
+   工具不会自动写。抽样不代表 29.8GB 补包/28GB 正文全程。
 
 十、常见问题
    Q: 双击 exe 没反应 / 窗口一闪就退
