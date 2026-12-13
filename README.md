@@ -332,14 +332,15 @@ powershell -ExecutionPolicy Bypass -File build.ps1
 
 - **push / PR**：先跑 37 个单元测试，再打包 exe + zip
 - **手动**：仓库 Actions → `build` → `Run workflow`
-- **打 tag**：额外创建 GitHub Release，自动附上 exe、zip 和 `SHA256SUMS.txt`
+- **打 tag**：任意 tag（`0.3.0` 或 `v0.3.0` 都行）都会额外创建 GitHub Release，
+  自动附上 exe、zip 和 `SHA256SUMS.txt`
 - 每次构建的产物也能在该次 Actions 运行的 Artifacts 里下载（保留 14 天）
 
 发版：
 
 ```powershell
-git tag v0.3.0
-git push origin v0.3.0
+git tag 0.3.0
+git push origin 0.3.0
 ```
 
 推送 tag 后，Actions 会跑测试 → 打包 → 自动发 Release。Release 里的文件名固定为
