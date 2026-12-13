@@ -872,6 +872,12 @@ def download_kbps(ip, domain, path):
 
 SPEED_CACHE = os.path.join(BASE, "speed_path.txt")
 
+# 内置的 cloud 资源路径（历史上可用的 catalog.ndb）。游戏更新后可能失效，
+# 使用前会 path_works() 验证；失效就自动跳过测速，不再让用户输入。
+DEFAULT_CLOUD_PATHS = (
+    "/prdenv/153-b264a06854/StandaloneWindows64/pck/core/153.6.p12/catalog.ndb",
+)
+
 
 def download_host(host, path):
     """在 host 解析出的所有地址里找一个能下载的（IPv4 优先），返回 (ip, KB/s)。"""
@@ -1044,11 +1050,11 @@ def report_asset_speed():
 
 
 def find_catalog_path():
-    """找一个可用的 cloud.nikke-kr.com 资源路径：缓存 → 玩家日志 → 启动器日志。
+    """自动找一个可用的 cloud.nikke-kr.com 大文件路径。
 
-    注意：日志里常见的只有 latest-6xx.txt 这类小版本号文件（几百字节），
-    能证明 cloud 可用，但没法用来测速。所以这里会优先挑「看起来是大文件」的路径
-    （catalog.ndb / .bundle / .pak 等），实在没有才退回 txt。"""
+    顺序：缓存 → 玩家/启动器日志 → 内置历史路径。全程不需要用户输入；
+    内置路径也会先用 path_works() 验证，游戏更新后失效就返回 None。
+    """
     cached = read_cache()
     if cached:
         if path_works(cached) and is_big_file(cached):
@@ -1069,15 +1075,27 @@ def find_catalog_path():
     candidates = scan_logs_for_all(r"https://cloud\.nikke-kr\.com(/[^\s'\"]+)", extra)
     # 大文件优先
     candidates.sort(key=lambda p: (0 if is_big_file(p) else 1, -len(p)))
+    fallback = None
     for p in candidates:
-        if path_works(p):
-            if is_big_file(p):
-                write_cache(p)
-                print("  已从日志找到资源路径并缓存：%s" % p[:70])
-            else:
-                print("  从日志找到 cloud 路径（版本号文件，仅证明服务可用，不用于测速）：%s" % p[:60])
+        if not path_works(p):
+            continue
+        if is_big_file(p):
+            write_cache(p)
+            print("  已从日志找到资源路径并缓存：%s" % p[:70])
             return p
-    return None
+        if fallback is None:
+            fallback = p
+
+    # 日志里没有大文件（或只有 txt）时，试内置历史路径
+    for p in DEFAULT_CLOUD_PATHS:
+        if path_works(p) and is_big_file(p):
+            write_cache(p)
+            print("  使用内置资源路径（验证通过）：%s" % p[:70])
+            return p
+    if fallback:
+        print("  从日志找到 cloud 路径（版本号文件，仅证明服务可用，不用于测速）：%s"
+              % fallback[:60])
+    return fallback
 
 
 def is_big_file(path):
@@ -1132,8 +1150,8 @@ def pick_speed_target():
         那部分由游戏自己解析，不在 hosts 里，改不动。
 
     所以：
-      - cloud 这条【只能按延迟 + 证书选】，这是唯一可行的依据
-      - 若用户手动提供了 cloud 大文件路径，则用来测速
+      - cloud 这条优先按延迟 + 证书选；能自动找到资源大文件时才按吞吐排
+      - 资源路径自动从缓存 / 游戏日志 / 内置历史路径里找，不弹输入
       - 顺便报告游戏实际 CDN 是什么（纯参考）
     """
     result = {"cloud": None, "asset_info": None}
@@ -1166,40 +1184,13 @@ def pick_speed_target():
             result["asset_info"] = {"host": host, "kbps": k, "size": size}
 
     print()
-    print("  说明: cloud.nikke-kr.com 是启动必需（第 4/7 步要靠它拿资源清单），")
-    print("        但它没有固定的大文件可供测速，所以这条按【延迟 + 证书】选。")
+    print("  说明: cloud.nikke-kr.com 是启动必需（第 4/7 步要靠它拿资源清单）。")
+    print("        程序会自动找可用的资源大文件测吞吐；找不到就自动按延迟 + 证书选。")
 
     if result["cloud"]:
         return result
 
-    # ---- 手动兜底 ----
-    print()
-    print("  1) 继续检测（cloud 按延迟选）")
-    print("  2) 手动提供一个 cloud.nikke-kr.com 的大文件路径，用于测速")
-    print("  0) 直接退出")
-    sel = ask("  请选择 [1]: ", "1").strip() or "1"
-    if sel == "0":
-        raise SystemExit(0)
-    if sel == "2":
-        print()
-        print("  要粘的是 cloud.nikke-kr.com 上的【资源文件路径】，不是版本号 txt。")
-        print("  例如：/prdenv/154-xxxxxxxx/StandaloneWindows64/pck/core/xxx/catalog.ndb")
-        print("  提示：以 / 开头，包含 prdenv 和版本号目录。")
-        raw = ask("  路径或完整URL: ").strip()
-        m = re.search(r"cloud\.nikke-kr\.com(/[^\s\"']+)|^(/[^\s\"']+)$", raw)
-        if m:
-            p = m.group(1) or m.group(2)
-            _, k = download_host("cloud.nikke-kr.com", p)
-            if k:
-                print("  有效！实测 %d KB/s，已用于测速。" % k)
-                write_cache(p)
-                result["cloud"] = {"host": "cloud.nikke-kr.com", "path": p, "kind": "cloud"}
-                return result
-            print("  ! 路径能访问但没有数据返回（可能是很小的文件，或地址都连不上）")
-        else:
-            print("  ! 没认出格式 —— 需要以 / 开头的路径，或含 cloud.nikke-kr.com 的完整 URL")
-        print("  → 继续检测，cloud 按延迟排")
-    print("  → 继续检测...")
+    print("  → 没有可自动验证的大文件，cloud 按延迟 + 证书选择（不需要输入）")
     return result
 
 
@@ -2139,6 +2130,43 @@ def add_v6_candidate():
             print("  游戏会拒绝这个地址，建议换一个。")
 
 
+def set_speed_path():
+    title("设置 cloud 测速路径（可选）")
+    cached = read_cache()
+    if cached:
+        print("当前缓存: %s" % cached)
+    else:
+        print("当前没有缓存路径；程序会自动从日志和内置历史路径里找。")
+    print()
+    print("一般不用设置。只有在自动测速找不到大文件时，才需要手动贴一个")
+    print("cloud.nikke-kr.com 上的资源文件路径（例如 catalog.ndb）。")
+    raw = ask("路径或完整URL（0 清除缓存，留空取消）: ").strip()
+    if not raw:
+        print("已取消")
+        return
+    if raw == "0":
+        try:
+            os.remove(SPEED_CACHE)
+            print("已清除测速路径缓存")
+        except Exception:
+            print("没有可清除的缓存")
+        return
+    m = re.search(r"cloud\.nikke-kr\.com(/[^\s\"']+)|^(/[^\s\"']+)$", raw)
+    if not m:
+        print("没认出格式：需要以 / 开头的路径，或含 cloud.nikke-kr.com 的完整 URL")
+        return
+    path = m.group(1) or m.group(2)
+    _, kbps = download_host("cloud.nikke-kr.com", path)
+    if not kbps:
+        print("路径能访问但没有数据返回（可能是很小的文件，或地址都连不上）")
+        return
+    print("有效！实测 %d KB/s。" % kbps)
+    if write_cache(path):
+        print("已缓存，下次测速会自动使用。")
+    else:
+        print("路径有效，但不像大文件，未写入缓存。")
+
+
 def show_v6_seeds():
     title("IPv6 候选")
     print("手填文件: %s" % IPV6_SEEDS_FILE)
@@ -2204,6 +2232,7 @@ def ipv6_menu():
         print("  2) 添加 IPv6 候选（写入 ipv6-seeds.txt）")
         print("  3) 查看 IPv6 候选")
         print("  4) 测试内置 IPv6 DNS")
+        print("  5) 设置 cloud 测速路径（可选，一般不用）")
         print("  0) 返回")
         sel = ask("\n请选择 [0]: ", "0").strip() or "0"
         if sel == "0":
@@ -2216,6 +2245,8 @@ def ipv6_menu():
             show_v6_seeds()
         elif sel == "4":
             test_ipv6_dns()
+        elif sel == "5":
+            set_speed_path()
         else:
             print("没有这个选项。")
 

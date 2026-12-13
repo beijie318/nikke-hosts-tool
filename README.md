@@ -61,7 +61,7 @@ python ping-tool/nikke_ping_tool.py
 | 6 | 从备份恢复 hosts | 几秒 |
 | 7 | 按默认地址检测：hosts 现有记录 + 内置 17 条，不依赖日志 | 约 20–40 秒 |
 | 8 | 返回菜单（操作结束时询问） | 立刻 |
-| 9 | IP 版本 / IPv6 设置：自动 / 仅 IPv4 / 仅 IPv6 / 双栈，添加 IPv6 候选，测内置 IPv6 DNS | 立刻 |
+| 9 | IP 版本 / IPv6 设置：自动 / 仅 IPv4 / 仅 IPv6 / 双栈，添加 IPv6 候选，测内置 IPv6 DNS，设置测速路径（可选） | 立刻 |
 | 0 | 退出 | — |
 
 ## 检测结果的读法
@@ -234,9 +234,10 @@ Windows 的 hosts 文件支持 IPv6 字面量（系统默认模板里就有一�
 2. **`cloud.nikke-kr.com` 是启动必需的，不能删。** 游戏启动第 4/7 步
    「Catalogue resources path upgrade」要靠它拿资源清单，这条被注释掉就会卡在 4/7
    并弹「系统错误」。**删 hosts 里的其它任何一条都比删这条安全。**
-3. **`cloud.nikke-kr.com` 无法测下载速度。** 日志里它只暴露 `latest-6xx.txt` 这类
-   版本号文件（几百字节），真正的 `catalog.ndb` 路径游戏没打印。所以这条按
-   **延迟 + 证书**选，是唯一可行的依据。
+3. **`cloud.nikke-kr.com` 的路径可以自动找。** 游戏日志通常只暴露 `latest-6xx.txt`
+   这类版本号文件；工具会按「缓存 → 日志 → 内置历史 catalog 路径」自动找，
+   验证通过后测吞吐，**不需要输入地址**。内置路径随游戏更新失效时，自动退回按
+   **延迟 + 证书**选。
 4. **资源本体走的是另一套 CDN，改 hosts 影响不到。** 实测游戏资源全部来自
    `sg-gamenative001-*.file.myqcloud.com`（腾讯云），这个域名由游戏自己解析，
    不在 hosts 里。工具会显示它的实时速度作为参考，但无法优化。
@@ -342,7 +343,7 @@ powershell -ExecutionPolicy Bypass -File build.ps1
 
 工作流在 `.github/workflows/build.yml`，用 Windows runner：
 
-- **push / PR**：先跑 40 个单元测试，再打包 exe + zip
+- **push / PR**：先跑 42 个单元测试，再打包 exe + zip
 - **手动**：仓库 Actions → `build` → `Run workflow`
 - **打 tag**：任意 tag（`0.3.0` 或 `v0.3.0` 都行）都会额外创建 GitHub Release，
   自动附上 exe、zip 和 `SHA256SUMS.txt`

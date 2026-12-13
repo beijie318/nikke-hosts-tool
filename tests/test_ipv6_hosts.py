@@ -244,6 +244,26 @@ class EdgeOneDiscoveryTest(unittest.TestCase):
             self.assertEqual(tool.discover_edgeone_v6(DOMAIN), [])
 
 
+class SpeedPathTest(unittest.TestCase):
+    def test_find_catalog_path_uses_builtin_without_input(self):
+        with mock.patch.object(tool, "read_cache", return_value=None), \
+                mock.patch.object(tool, "game_install_dir", return_value=None), \
+                mock.patch.object(tool, "scan_logs_for_all", return_value=[]), \
+                mock.patch.object(tool, "path_works", return_value=True), \
+                mock.patch.object(tool, "write_cache", return_value=True):
+            self.assertEqual(tool.find_catalog_path(),
+                             tool.DEFAULT_CLOUD_PATHS[0])
+
+    def test_pick_speed_target_never_prompts(self):
+        with mock.patch.object(tool, "find_catalog_path", return_value=None), \
+                mock.patch.object(tool, "find_asset_url", return_value=None), \
+                mock.patch.object(tool, "ask",
+                                  side_effect=AssertionError("不应询问路径")), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(tool.pick_speed_target(),
+                             {"cloud": None, "asset_info": None})
+
+
 class HostsParseTest(BaseTest):
     def test_parse_ipv4_ipv6_and_comment(self):
         rec = tool.parse_hosts_line("  1.2.3.4\tnikke-jp.com nikke-kr.com  #UHE_\n")
