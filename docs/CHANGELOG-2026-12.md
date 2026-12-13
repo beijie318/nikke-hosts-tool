@@ -1,7 +1,7 @@
 # NIKKE 国际服 hosts 变更记录（IPv6 / 双栈）
 
 - 变更时间：2026-12-14
-- 版本：0.4.9（资源包 CDN 只读诊断；0.4.8 GitHub 镜像）
+- 版本：0.5.0（实际补包分片测速 + 加速方案）
 - 变更范围：`ping-tool/nikke_ping_tool.py`、`tools/` 下的探测脚本、README / 使用说明
 - 新增测试：`tests/test_ipv6_hosts.py`
 
@@ -197,6 +197,28 @@ EpinelPS 是 NIKKE 的本地私服，不是抓包工具，但它的配置里保�
 其它 119/171.214 节点只有 1.7~3.3MB/s，说明当前 DNS 已基本最优。诊断仅作参考，
 512KB 抽样不代表 28GB 全程。
 
+### 实际补包分片测速 + 加速（0.5.0）
+
+2026-12-14 通过 mitmproxy 抓到实际补包分片：
+
+```
+https://cloud.nikke-kr.com/prdenv/154-b81bacd0d4/StandaloneWindows64/pck/core/154.8.b19/chunk/e96082245d6be914db81c23967d2fdbf.pak
+```
+
+响应 `Content-Length: 1073712256`（1.07GB），`Accept-Ranges: bytes`，Server 为
+`tencent-cos`。本地 `ranges\*.pak_*.tmp` 就是它的 134MB 分段。
+
+0.5.0 的新方案：
+
+- `find_current_chunk_path()` 优先验证抓到的当前分片
+- 没有时扫描本地 `core\chunk\ranges\*.pak_*`，用当前 154.8.b19 的
+  `/chunk/<hash>.pak` 规则拼出地址
+- `pick_speed_target()` 优先用这个真实分片测速，不再用静态表代替
+- 因此 cloud hosts 选择直接按 **29.8GB 补包的真实通道** 排序，
+  对这次补包下载有实际加速意义
+- 分片失效时回退 catalog / StaticData / 153 历史路径
+- 正文 `sg-gamenative` 仍不属于 cloud；菜单 10 只做只读诊断
+
 ## 三、写入模式
 
 新增 `config.json`（环境变量 `NIKKE_TOOL_IP_MODE` 可覆盖）：
@@ -256,7 +278,7 @@ Windows 按 RFC 6724 优先走 IPv6，新写的 IPv4 看起来成功但根本不
 2. 配置读写、IPv6 种子、hosts 行解析、映射解析、四种模式选择、
    单/双栈写入、旧 AAAA 清理、多域名行拆分、幂等性、BOM/GBK 注释保留、
    脏映射拒绝、方括号地址规范化、DNS 报文解析与兜底逻辑、CloudFront/EdgeOne
-   动态发现与缓存、自动测速路径、多 DNS 聚合、系统 DNS 标记、双栈测速、在线地址拉取、镜像回退、资源 CDN 诊断：53 个单元测试全部通过
+   动态发现与缓存、自动测速路径、多 DNS 聚合、系统 DNS 标记、双栈测速、在线地址拉取、镜像回退、资源 CDN 诊断、实际分片测速：55 个单元测试全部通过
 3. 单元测试不联网、不写系统 hosts；每个用例在仓库下的临时目录里建独立 hosts
 4. IPv6 的 TCP / TLS 路径用公网 IPv6 做过实测：
    `2400:3200::1`（`dns.alidns.com`）延迟 49ms，SAN 匹配，严格链校验 `OK`

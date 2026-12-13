@@ -963,6 +963,13 @@ SPEED_META_TTL = 12 * 3600
 CURRENT_CLOUD_PATHS = (
     "/prdenv/154-c1495893d5/staticdata/data/qa-261203-12b/588579/mpk/StaticData.pack",
 )
+# 2026-12-14 从实际补包连接抓到的当前分片；优先拿它测速，才能真正反映补包吞吐。
+CURRENT_CHUNK_BASE = (
+    "/prdenv/154-b81bacd0d4/StandaloneWindows64/pck/core/154.8.b19"
+)
+CURRENT_CHUNK_PATHS = (
+    CURRENT_CHUNK_BASE + "/chunk/e96082245d6be914db81c23967d2fdbf.pak",
+)
 DEFAULT_CLOUD_PATHS = CURRENT_CLOUD_PATHS + (
     "/prdenv/153-b264a06854/StandaloneWindows64/pck/core/153.6.p12/catalog.ndb",
 )
@@ -1308,6 +1315,35 @@ def find_catalog_path():
     return fallback
 
 
+def find_current_chunk_path():
+    """优先找一个当前真实的资源分片（.pak）用于测速。
+
+    先验证抓到的当前分片；再扫描本地 patch 的 ranges 临时文件，
+    用同样的 /chunk/<hash>.pak 规则拼出地址。没有就返回 None。
+    """
+    for path in CURRENT_CHUNK_PATHS:
+        if is_big_file(path) and path_works(path):
+            return path
+
+    install = game_install_dir()
+    if not install:
+        return None
+    ranges = os.path.join(install, "Unity", "com_proximabeta_NIKKE",
+                          "com.shiftup.patch", "core", "chunk", "ranges")
+    try:
+        names = os.listdir(ranges)
+    except Exception:
+        return None
+    for name in names:
+        m = re.match(r"([0-9a-f]{32})\.pak_\d+_\d+\.tmp$", name.lower())
+        if not m:
+            continue
+        path = CURRENT_CHUNK_BASE + "/chunk/" + m.group(1) + ".pak"
+        if path_works(path):
+            return path
+    return None
+
+
 def is_big_file(path):
     """判断路径看起来是不是一个能用来测速的大文件。"""
     low = path.lower()
@@ -1354,30 +1390,34 @@ def pick_speed_target():
       - cloud.nikke-kr.com 是【启动必需】的。游戏第 4/7 步
         "Catalogue resources path upgrade" 要靠它拿资源清单，
         这条被注释掉就会卡 4/7 并弹「系统错误」。
-      - 但它的清单是动态生成的，日志里只有 latest-6xx.txt 这种小版本号文件，
-        没有可用来测速的大文件。
+      - 但它的清单是动态生成的，日志里只有 latest-6xx.txt 这种小版本号文件；
+        实际补包在 core\\chunk\\ranges 下会留下 .pak 分段，可以拼出当前分片地址。
       - 资源本体（assetbundle）走的是 myqcloud 等 CDN，
         那部分由游戏自己解析，不在 hosts 里，改不动。
 
     所以：
-      - cloud 这条优先按延迟 + 证书选；能自动找到资源大文件时才按吞吐排
-      - 资源路径自动从缓存 / 游戏日志 / 内置历史路径里找，不弹输入
+      - cloud 优先用实际补包分片测吞吐；分片不可用时才按延迟 + 证书选
+      - 资源路径自动从补包 ranges / 缓存 / 日志 / 内置路径里找，不弹输入
       - 顺便报告游戏实际 CDN 是什么（纯参考）
     """
     result = {"cloud": None, "asset_info": None}
     print()
 
     # ---- 先自动找 cloud 路径（能拿到就用，拿不到不影响）----
-    cloud_path = find_catalog_path()
+    chunk_path = find_current_chunk_path()
+    is_chunk = bool(chunk_path)
+    cloud_path = chunk_path or find_catalog_path()
     if cloud_path and is_big_file(cloud_path):
         _, k = download_host("cloud.nikke-kr.com", cloud_path)
         if k:
             meta = read_speed_meta()
-            is_current = (cloud_path in CURRENT_CLOUD_PATHS
+            is_current = (is_chunk or cloud_path in CURRENT_CLOUD_PATHS
                           or (meta and meta.get("path") == cloud_path
                               and meta.get("source") == "epinelps"))
             print("  测速路径: cloud.nikke-kr.com  [%s]" % cloud_path[:60])
-            if is_current:
+            if is_chunk:
+                print("            实测 %d KB/s —— 当前实际补包分片，用它给 cloud 候选排速度" % k)
+            elif is_current:
                 print("            实测 %d KB/s —— 当前版本 StaticData.pack，用它给 cloud 候选排速度" % k)
             else:
                 print("            实测 %d KB/s —— 仅作 CDN 边缘吞吐参考，不参与最终排序" % k)

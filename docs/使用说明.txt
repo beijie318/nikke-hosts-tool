@@ -33,17 +33,14 @@ NIKKE hosts 辅助工具 —— 使用说明
      - 速度   下载域名额外测吞吐；延迟低的 IP 下载不一定快
 
 五、关于「资源路径」
-   测下载速度需要一个游戏资源文件的链接。程序会自动按
-   speed_path.txt 缓存 -> 游戏日志 -> 内置历史 catalog 路径 的顺序找，
-   全程不需要输入地址；找到后会先验证，再用来测吞吐。
-   内置路径优先用 154.8.6 的 StaticData.pack（来自 EpinelPS 的当前配置），
-   没有缓存时程序会自动从 EpinelPS 的 GitHub 配置取最新路径：
-   优先 gh-proxy.com，失败后依次换 xsadwsd.kdns.fr / github.ednovas.xyz /
-   tvv.tw / ghproxy.imciel.com / fastgit.cc / raw.githubusercontent.com，
-   结果缓存 12 小时。验证通过后参与排序；在线配置拿不到时用内置 154 路径，
+   测下载速度需要一个大文件。程序会优先从本地补包临时文件
+   core\chunk\ranges\*.pak_* 里提取当前分片 hash，拼成实际补包地址
+   /prdenv/.../chunk/<hash>.pak（当前 154.8.b19，约 1.07GB）。
+   这样测速用的就是 29.8GB 补包的真实通道，验证通过后参与排序。
+   分片拿不到时，才用 catalog.ndb / EpinelPS 的 StaticData.pack；
    再失效才用 153 历史 catalog（仅作参考、不参与排序）。
-   下载测速会同时覆盖 IPv4 / IPv6（每族先粗测，再完整测两族最快），
-   不会只测 IPv4。需要手动指定当前路径时，用菜单 9 -> 5。
+   下载测速会同时覆盖 IPv4 / IPv6，不会只测 IPv4。
+   需要手动指定当前路径时，用菜单 9 -> 5。
 
 六、换电脑、换网络都要重新测
    hosts 里的 IP 是按「这台电脑的网络」挑出来的。

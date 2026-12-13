@@ -351,7 +351,8 @@ class SpeedPathTest(unittest.TestCase):
                              tool.CURRENT_CLOUD_PATHS[0])
 
     def test_pick_speed_target_never_prompts(self):
-        with mock.patch.object(tool, "find_catalog_path", return_value=None), \
+        with mock.patch.object(tool, "find_current_chunk_path", return_value=None), \
+                mock.patch.object(tool, "find_catalog_path", return_value=None), \
                 mock.patch.object(tool, "find_asset_url", return_value=None), \
                 mock.patch.object(tool, "ask",
                                   side_effect=AssertionError("不应询问路径")), \
@@ -359,8 +360,28 @@ class SpeedPathTest(unittest.TestCase):
             self.assertEqual(tool.pick_speed_target(),
                              {"cloud": None, "asset_info": None})
 
+    def test_current_chunk_is_validated(self):
+        path = "/prdenv/160-abc/StandaloneWindows64/pck/core/160.1/chunk/abc.pak"
+        with mock.patch.multiple(tool, CURRENT_CHUNK_PATHS=(path,)), \
+                mock.patch.object(tool, "game_install_dir", return_value=None), \
+                mock.patch.object(tool, "path_works", return_value=True):
+            self.assertEqual(tool.find_current_chunk_path(), path)
+
+    def test_actual_chunk_is_preferred(self):
+        chunk = tool.CURRENT_CHUNK_PATHS[0]
+        with mock.patch.object(tool, "find_current_chunk_path", return_value=chunk), \
+                mock.patch.object(tool, "find_catalog_path",
+                                  side_effect=AssertionError("不应回退到静态表")), \
+                mock.patch.object(tool, "find_asset_url", return_value=None), \
+                mock.patch.object(tool, "download_host", return_value=(V4, 100)), \
+                contextlib.redirect_stdout(io.StringIO()):
+            result = tool.pick_speed_target()
+        self.assertEqual(result["cloud"]["path"], chunk)
+        self.assertTrue(result["cloud"]["reliable"])
+
     def test_historical_speed_path_is_reference_only(self):
-        with mock.patch.object(tool, "find_catalog_path",
+        with mock.patch.object(tool, "find_current_chunk_path", return_value=None), \
+                mock.patch.object(tool, "find_catalog_path",
                                return_value=tool.DEFAULT_CLOUD_PATHS[-1]), \
                 mock.patch.object(tool, "find_asset_url", return_value=None), \
                 mock.patch.object(tool, "download_host", return_value=(V4, 100)), \
@@ -369,7 +390,8 @@ class SpeedPathTest(unittest.TestCase):
         self.assertFalse(result["cloud"]["reliable"])
 
     def test_current_speed_path_is_used(self):
-        with mock.patch.object(tool, "find_catalog_path",
+        with mock.patch.object(tool, "find_current_chunk_path", return_value=None), \
+                mock.patch.object(tool, "find_catalog_path",
                                return_value=tool.CURRENT_CLOUD_PATHS[0]), \
                 mock.patch.object(tool, "find_asset_url", return_value=None), \
                 mock.patch.object(tool, "download_host", return_value=(V4, 100)), \
@@ -380,7 +402,8 @@ class SpeedPathTest(unittest.TestCase):
     def test_fetched_latest_path_is_used(self):
         latest = "/prdenv/160-abc/staticdata/mpk/StaticData.pack"
         meta = {"path": latest, "source": "epinelps", "time": time.time()}
-        with mock.patch.object(tool, "find_catalog_path", return_value=latest), \
+        with mock.patch.object(tool, "find_current_chunk_path", return_value=None), \
+                mock.patch.object(tool, "find_catalog_path", return_value=latest), \
                 mock.patch.object(tool, "read_speed_meta", return_value=meta), \
                 mock.patch.object(tool, "find_asset_url", return_value=None), \
                 mock.patch.object(tool, "download_host", return_value=(V4, 100)), \
