@@ -234,6 +234,25 @@ class DnsTest(unittest.TestCase):
             self.assertEqual(query.call_count, 2)  # 命中进程缓存
 
 
+class SpeedRankTest(unittest.TestCase):
+    def test_rank_prefers_multi_thread(self):
+        rows = [
+            {"ip": V4, "ms": 10, "kbps": 5000, "multi_kbps": None},
+            {"ip": V4B, "ms": 20, "kbps": 1000, "multi_kbps": 3000},
+        ]
+        self.assertEqual([r["ip"] for r in tool.rank_good_rows(rows)],
+                         [V4B, V4])
+
+    def test_download_multi_aggregates(self):
+        with mock.patch.object(tool, "download_once", return_value=1), \
+                mock.patch.object(tool.time, "perf_counter",
+                                  side_effect=[0.0, 1.0]):
+            kbps, ok = tool.download_multi(V4, DOMAIN, "/x", threads=4,
+                                           bytes_each=1024)
+        self.assertEqual(ok, 4)
+        self.assertEqual(kbps, 4)
+
+
 class CloudFrontDiscoveryTest(unittest.TestCase):
     def test_discovers_and_sorts_verified_addresses(self):
         lat = {V6: 120, V6B: 25}

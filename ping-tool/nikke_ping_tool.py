@@ -50,6 +50,8 @@ SPEED_SAMPLES = 2
 SPEED_TIME_CAP = 6
 SPEED_TOP_PER_FAMILY = 5
 SPEED_FULL_TOP_N = 8
+SPEED_THREADS = 4
+SPEED_THREAD_BYTES = 512 * 1024
 LATENCY_TOP_N = 6
 MAX_CHECK_PER_FAMILY = 8
 QUICK_SPEED_BYTES = 256 * 1024
@@ -931,7 +933,7 @@ def cert_covers(names, domain):
     return False
 
 
-def download_once(ip, domain, path, max_bytes=SPEED_BYTES):
+def download_once(ip, domain, path, max_bytes=SPEED_BYTES, start=0):
     """抓 max_bytes 测一次，返回 KB/s；一次收不到也不轻易判死。
     拥塞链路上单次 recv 可能长时间阻塞，所以收到多少算多少。"""
     s = None
@@ -941,9 +943,9 @@ def download_once(ip, domain, path, max_bytes=SPEED_BYTES):
         raw = socket.create_connection((ip, 443), timeout=6)
         s = ctx.wrap_socket(raw, server_hostname=domain)
         s.settimeout(5)
-        req = ("GET %s HTTP/1.1\r\nHost: %s\r\nRange: bytes=0-%d\r\n"
+        req = ("GET %s HTTP/1.1\r\nHost: %s\r\nRange: bytes=%d-%d\r\n"
                "User-Agent: Mozilla/5.0\r\nAccept: */*\r\nConnection: close\r\n\r\n"
-               % (path, domain, max_bytes - 1))
+               % (path, domain, start, start + max_bytes - 1))
         s.sendall(req.encode())
         buf = b""
         t0 = time.perf_counter()
@@ -991,6 +993,31 @@ def download_kbps(ip, domain, path):
         if i + 1 < SPEED_SAMPLES:
             time.sleep(0.25)
     return (max(samples) if samples else None), samples
+
+
+def download_multi(ip, domain, path, threads=SPEED_THREADS,
+                   bytes_each=SPEED_THREAD_BYTES):
+    """多连接并发拉取，返回 (聚合KB/s, 成功连接数)。
+
+    每个连接用 Range 拉不同区段，按实际墙钟时间算总吞吐；
+    这样能反映启动器/下载器并发下载时的表现。
+    """
+    if not path or threads <= 0:
+        return None, 0
+    t0 = time.perf_counter()
+
+    def one(i):
+        return download_once(ip, domain, path, bytes_each, i * bytes_each)
+
+    results = []
+    with ThreadPoolExecutor(max_workers=threads) as ex:
+        for v in ex.map(one, range(threads)):
+            results.append(v)
+    elapsed = max(time.perf_counter() - t0, 0.001)
+    ok = sum(1 for v in results if v)
+    if not ok:
+        return None, 0
+    return int((bytes_each * ok) / elapsed / 1024), ok
 
 
 SPEED_CACHE = os.path.join(BASE, "speed_path.txt")
@@ -1748,6 +1775,16 @@ def speed_precheck_rows(rows, seed_ips):
     return out
 
 
+def rank_good_rows(rows):
+    """有测速结果时：多线程优先，单线程次之，最后按延迟。"""
+    return sorted(rows, key=lambda r: (
+        0 if r.get("multi_kbps") else 1,
+        -(r.get("multi_kbps") or r.get("kbps") or 0),
+        -(r.get("kbps") or 0),
+        r.get("ms") or 999999,
+    ))
+
+
 def scan(domains, do_speed=False, targets=None):
     """targets: pick_speed_target() 的返回值。
 
@@ -1890,7 +1927,8 @@ def scan(domains, do_speed=False, targets=None):
             print("      %-*s %4dms  证书%s%s%s"
                   % (width, ip_label(ip), ms, cert_txt, cert_note, marker))
             rows.append({"ip": ip, "family": ip_version(ip), "ms": ms,
-                         "cert": cert_state, "kbps": None, "samples": []})
+                         "cert": cert_state, "kbps": None, "samples": [],
+                         "multi_kbps": None, "multi_threads": 0})
 
         # 下载测速两段式：先 256KB 粗测筛掉慢节点，再对最快的几条做完整 2MB×2
         if chan:
@@ -1921,20 +1959,25 @@ def scan(domains, do_speed=False, targets=None):
                 kbps, samples = download_kbps(row["ip"], chan["host"], chan["path"])
                 row["kbps"] = kbps
                 row["samples"] = samples
-                if kbps:
-                    extra = "  下载 %d KB/s" % kbps
+                multi, ok = download_multi(row["ip"], chan["host"], chan["path"])
+                row["multi_kbps"] = multi
+                row["multi_threads"] = ok
+                if kbps or multi:
+                    extra = "  单线程 %s KB/s / %d线程 %s KB/s" % (
+                        kbps if kbps else "失败", ok,
+                        multi if multi else "失败")
                     if len(samples) > 1:
-                        extra += " (采样 %s)" % "/".join(str(x) for x in samples)
+                        extra += " (单线程采样 %s)" % "/".join(str(x) for x in samples)
                     print("      %-*s%s" % (width, ip_label(row["ip"]), extra))
             if not chan.get("reliable", True):
                 print("      （历史测速路径只作参考，最终按延迟 + 证书排序）")
 
-        # 选：证书对得上优先，其次有吞吐看吞吐，否则看延迟
+        # 选：证书对得上优先；有吞吐时按多线程排名，单线程作次关键字
         good = [r for r in rows if r["cert"] == "ok" and r["ms"] is not None]
         use_speed = (chan and chan.get("reliable", True)
-                     and any(r["kbps"] for r in good))
+                     and any(r["multi_kbps"] or r["kbps"] for r in good))
         if do_speed and use_speed:
-            good.sort(key=lambda r: (-(r["kbps"] or 0), r["ms"]))
+            good = rank_good_rows(good)
         else:
             good.sort(key=lambda r: r["ms"])
         best_v4 = next((r["ip"] for r in good if r["family"] == 4), None)
@@ -1945,6 +1988,8 @@ def scan(domains, do_speed=False, targets=None):
         chosen = selected_ips(info)
         if chosen:
             print("      → 选中 %s" % " + ".join(ip_label(x) for x in chosen))
+            if do_speed and use_speed and any(r["multi_kbps"] for r in good):
+                print("        （按多线程聚合吞吐排序，单线程作次关键字）")
             if IP_MODE == "auto" and best_v4 and best_v6:
                 print("        （v4 / v6 都有可用节点，按实测结果选了其中一个；"
                       "想同时写两行用菜单 9）")
@@ -1995,7 +2040,10 @@ def show_summary(detail):
             if row.get("ms") is not None:
                 s += " %dms" % row["ms"]
             if row.get("kbps"):
-                s += " / %dKB/s" % row["kbps"]
+                s += " / 单%dKB/s" % row["kbps"]
+            if row.get("multi_kbps"):
+                s += " / %d线程%dKB/s" % (row.get("multi_threads") or SPEED_THREADS,
+                                         row["multi_kbps"])
             parts.append(s)
         print("%-28s %-12s %s" % (domain, info["role"], "；".join(parts)))
 

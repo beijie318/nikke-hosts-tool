@@ -203,8 +203,10 @@ AWS 没有公开递归 DNS（Route 53 Resolver 的 `169.254.169.253` 只在 VPC 
 - 0.8 秒 TCP 预检（12 路并发），死地址直接跳过
 - 每个地址族只对预检最快的 8 条做证书校验（8 路并发，TLS 超时 3 秒）
 - 完整 5 次延迟只测证书通过的前 6 条，其余用预检值
-- 下载测速先 256KB 粗测（每个地址族前 5 条），再对总榜前 8 条 + 每个地址族各 1 条 + 已知种子做完整 2MB×2
-  —— 不再只测 3 个，也不会只测 IPv4
+- 下载测速先 256KB 粗测（每个地址族前 5 条），再对总榜前 8 条 + 每个地址族各 1 条 + 已知种子做：
+  - **单线程** 2MB×2，代表普通 HTTP 下载
+  - **4 线程** 每线程 512KB Range，代表启动器/下载器并发拉取
+  - 两者分开排名；最终按多线程聚合吞吐选，单线程作次关键字
 - 延迟 / 证书按 IP、域名缓存，多个域名共用同一批边缘时不重复测
 - DNS 和 IPv6 动态发现按 4 路并发预取
 
@@ -389,7 +391,7 @@ powershell -ExecutionPolicy Bypass -File build.ps1
 
 工作流在 `.github/workflows/build.yml`，用 Windows runner：
 
-- **push / PR**：先跑 59 个单元测试，再打包 exe + zip
+- **push / PR**：先跑 61 个单元测试，再打包 exe + zip
 - **手动**：仓库 Actions → `build` → `Run workflow`
 - **打 tag**：任意 tag（`0.3.0` 或 `v0.3.0` 都行）都会额外创建 GitHub Release，
   自动附上 exe、zip 和 `SHA256SUMS.txt`
