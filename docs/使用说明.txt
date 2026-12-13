@@ -1,4 +1,4 @@
-﻿NIKKE hosts 辅助工具 —— 使用说明
+NIKKE hosts 辅助工具 —— 使用说明
 （解压即用，不需要另外安装 Python）
 =====================================
 
@@ -33,9 +33,14 @@
      - 速度   下载域名额外测吞吐；延迟低的 IP 下载不一定快
 
 五、关于「资源路径」
-   测下载速度需要一个游戏资源文件的链接。程序先读 speed_path.txt 缓存，
-   读不到再从游戏日志里找。两者都失效时（游戏更新后很常见），
-   会问你继续还是粘贴新链接，直接回车就是继续，不影响其它检测。
+   测下载速度需要一个大文件。程序会优先从本地补包临时文件
+   core\chunk\ranges\*.pak_* 里提取当前分片 hash，拼成实际补包地址
+   /prdenv/.../chunk/<hash>.pak（当前 154.8.b19，约 1.07GB）。
+   这样测速用的就是 29.8GB 补包的真实通道，验证通过后参与排序。
+   分片拿不到时，才用 catalog.ndb / EpinelPS 的 StaticData.pack；
+   再失效才用 153 历史 catalog（仅作参考、不参与排序）。
+   下载测速会同时覆盖 IPv4 / IPv6，不会只测 IPv4。
+   需要手动指定当前路径时，用菜单 9 -> 5。
 
 六、换电脑、换网络都要重新测
    hosts 里的 IP 是按「这台电脑的网络」挑出来的。
@@ -45,9 +50,56 @@
    - 只接受证书链完整、域名匹配、未过期的 IP。
    - 不需要了就用菜单 6 从备份恢复，或删掉 hosts 里对应的几行。
    - 本工具只用于 NIKKE 国际服（域名写死在程序里）。
-   - 源码完全公开，行为可审查：https://github.com/beijie318/nikke-hosts-tool
+   - 源码完全公开，行为可审查：https://github.com/irisuare/nikke-hosts-tool
 
-八、常见问题
+八、IPv6 / 双栈
+   菜单 9 进入「IP 版本 / IPv6」设置。
+     1) 自动：同时测 IPv4 / IPv6，每个域名选最快的一个写入（默认）
+     2) 仅 IPv4
+     3) 仅 IPv6
+     4) 双栈：同一域名同时写 A 和 AAAA 两行
+
+   Windows 在两种地址都存在时一般优先走 IPv6。如果 IPv6 反而更慢，
+   用「自动」或「仅 IPv4」。
+
+   注意：这些域名在 DNS 里目前都查不到 AAAA。但 cloud.nikke-kr.com 走
+   CloudFront，其它域名大多走腾讯 EdgeOne；程序会对每个域名动态查探针域名的
+   AAAA，拿到当前边缘地址，再用该域名自己的证书逐个验证后取最快几条。
+   cloud 的探针是 AWS 域名，其它域名用 www.qq.com / www.tencent.com /
+   cloud.tencent.com / dnspod.cn 等 EdgeOne 域名；动态失败时用内置地址兜底。
+
+   目前 nikke-jp.com / nikke-kr.com / nikke-en.com 还没有找到证书匹配的
+   IPv6 地址，会继续按 IPv4 检测；其它 *.nikke-kr.com 一般能匹配到。
+   如果你有主域名的可用 IPv6 地址，菜单 9 -> 2 手填即可。
+
+   只接受全局 IPv6；fe80:: 链路本地、fc00:: 内网、::1 回环都不写入。
+   写入时会删除同一域名下旧的另一族记录，避免旧 AAAA 抢在 IPv4 前面生效；
+   写入前照常备份，菜单 6 可恢复。
+
+   内置了二十多台公共 DNS（AliDNS / DNSPod / 114 / 百度 / CNNIC /
+   Google / Cloudflare / Quad9 / OpenDNS / AdGuard / ControlD 等），
+   另外加了腾讯云 DNSPod 的 DoH：https://doh.pub/dns-query。
+   程序每次解析都会把 IPv4 + IPv6 DNS 和 DoH 全部并行查一遍，合并去重，
+   每个地址族最多取前 20 个候选，避免检测太慢。失败服务器会自动跳过，
+   不会改系统 DNS，也不会凭空生成游戏域名的 AAAA。
+   AWS 没有公开递归 DNS，COS 也不是 DNS；CloudFront 的 A 记录会作为
+   cloud 的额外 IPv4 候选参与检测。菜单 9 -> 4 测试 IPv6 DNS，9 -> 6 测试 IPv4 DNS。
+
+   候选地址变多后，程序会先做 0.8 秒快速连接预检，只对最快的一批做
+   证书和完整延迟；下载测速先 256KB 粗测（每族前 5 条），再完整测
+   总榜前 8 条 + 每族最快 + 种子，不会只测 3 个。
+   每个节点同时测单线程（2MB×2）和 4 线程（每线程 512KB Range），
+   两者分开排名；最终按多线程聚合吞吐选，单线程作次关键字。
+
+九、资源包 CDN 诊断（菜单 10）
+   菜单 10 先测当前实际补包分片（cloud.nikke 的 /chunk/<hash>.pak，约 1.07GB），
+   再测当前 7 个 catalog.ndb（core/dp/en/ja/saus/ko/fd），最后测最多 10 个
+   Player.log 里的 sg-gamenative*.file.myqcloud.com 资源域名；每个目标对同一域名的
+   多个 A 记录做 512KB 抽样下载，比较系统 DNS、hosts 现有 IP 和其它候选。
+   只有某个 IP 比当前快 20% 以上才会提示可以手动写 hosts 试；
+   工具不会自动写。抽样不代表 29.8GB 补包/28GB 正文全程。
+
+十、常见问题
    Q: 双击 exe 没反应 / 窗口一闪就退
    A: exe 要放在可写的位置（桌面、D 盘、U 盘都行），
       不要放 C:\Program Files —— 它需要在旁边解压运行时文件。
@@ -59,3 +111,11 @@
    Q: 登录失败，但延迟看起来正常
    A: 先看证书状态。过期或域名不符的 IP 能连上但游戏会拒绝，
       换一个 43.174.x 段的 IP 一般就好。
+
+   Q: 菜单 1 里一个 IPv6 候选都没有
+   A: 这些游戏域名目前没有 AAAA 记录。用菜单 9 -> 2 手填，
+      或等 CDN 以后开通。
+
+   Q: 写了 IPv6 之后变慢 / 登录不上
+   A: 菜单 9 切「自动」或「仅 IPv4」，再跑一次检测并写入，
+      程序会清掉旧的 IPv6 行。
