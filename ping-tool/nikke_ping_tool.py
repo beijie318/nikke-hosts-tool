@@ -1111,6 +1111,40 @@ def scan_logs_for(pattern, extra_dirs=()):
     return found
 
 
+def find_resource_assets(logdir=None, limit=6):
+    """从 Player 日志里找资源正文的 CDN 域名 + 样本路径。
+
+    返回 [(size, host, path), ...]，按样本大小从大到小；只保留 myqcloud 资源域名。
+    """
+    logdir = logdir or os.path.join(os.environ.get("USERPROFILE", ""), "AppData",
+                                    "LocalLow", "com.proximabeta", "NIKKE")
+    best = {}
+    pat = r'\\?"size\\?":\s*(\d+)\s*,\s*\\?"url\\?":\s*\\?"(https?://[^"\\]+)'
+    for name in ("Player.log", "Player-prev.log"):
+        p = os.path.join(logdir, name)
+        if not os.path.exists(p):
+            continue
+        try:
+            with open(p, "r", encoding="utf-8", errors="replace") as f:
+                text = f.read()
+        except Exception:
+            continue
+        for m in re.finditer(pat, text):
+            size, url = int(m.group(1)), m.group(2).replace("\\/", "/")
+            mm = re.match(r"https://([^/]+)(/.+)$", url)
+            if not mm:
+                continue
+            host, path = mm.group(1), mm.group(2)
+            if "myqcloud.com" not in host or "gamenative" not in host:
+                continue
+            key = host
+            if key not in best or size > best[key][0]:
+                best[key] = (size, path)
+    items = [(size, host, path) for host, (size, path) in best.items()]
+    items.sort(reverse=True)
+    return items[:limit]
+
+
 def find_asset_url():
     """从日志里找当前正在使用的最大资源文件（判断资源走哪个 CDN）。
     返回 (size, host, path) 或 None。"""
@@ -2676,8 +2710,79 @@ def handle_choice(choice):
         check_defaults(targets, speed_path)
     elif choice == "9":
         ipv6_menu()
+    elif choice == "10":
+        diagnose_resource_cdn()
     else:
         print("没有这个选项。")
+
+
+def diagnose_resource_cdn():
+    """只读诊断：资源正文 CDN 的 DNS IP 是否有明显更快的选择。"""
+    title("资源包 CDN 诊断（只读）")
+    print("  资源正文走 sg-gamenative*.file.myqcloud.com，不属于 hosts 常规域名。")
+    print("  这里只比较同一域名的多个 A 记录，不写入 hosts。")
+    print()
+    assets = find_resource_assets()
+    if not assets:
+        print("  没从 Player.log 找到资源 URL。")
+        print("  先启动游戏、让它下载/加载一次，再回来诊断。")
+        return
+
+    for idx, (size, host, path) in enumerate(assets[:3], 1):
+        print("[%d] %s" % (idx, host))
+        print("    样本: %.2f MB  %s" % (size / 1048576.0, path[:70]))
+        sys_ips = set(system_ips(host, socket.AF_INET))
+        cur_hosts = set(hosts_ips(host))
+        cands = resolve_ips(host, socket.AF_INET)
+        if not cands:
+            print("    解析失败，跳过")
+            continue
+
+        quick = {}
+        with ThreadPoolExecutor(max_workers=8) as ex:
+            for ip, ms in zip(cands, ex.map(quick_tcp, cands)):
+                quick[ip] = ms
+        alive = [ip for ip in cands if quick.get(ip) is not None]
+        if not alive:
+            print("    所有候选都连不上，跳过")
+            continue
+
+        rows = []
+
+        def test(ip):
+            return ip, download_once(ip, host, path, 512 * 1024)
+
+        with ThreadPoolExecutor(max_workers=6) as ex:
+            for ip, kbps in ex.map(test, alive):
+                rows.append((ip, quick.get(ip), kbps))
+        rows.sort(key=lambda r: (-(r[2] or 0), r[1] or 999999))
+        width = ip_col_width([r[0] for r in rows])
+        for ip, ms, kbps in rows:
+            marks = []
+            if ip in sys_ips:
+                marks.append("系统 DNS")
+            if ip in cur_hosts:
+                marks.append("hosts")
+            print("    %-*s %4sms  %7s KB/s%s"
+                  % (width, ip_label(ip), ms if ms is not None else "-",
+                     kbps if kbps else "失败",
+                     ("  ← " + " / ".join(marks)) if marks else ""))
+
+        current = cur_hosts or sys_ips
+        current_rows = [r for r in rows if r[0] in current and r[2]]
+        best = max((r[2] for r in rows if r[2]), default=0)
+        current_best = max((r[2] for r in current_rows), default=0)
+        if best and current_best and best > current_best * 1.2:
+            print("    → 发现比当前快 %.0f%% 的 IP；可手动写 hosts 试，工具不自动写。"
+                  % ((best / current_best - 1) * 100))
+        elif current_best:
+            print("    → 当前 DNS/hosts 已经是最快或差距不到 20%，不建议改。")
+        else:
+            print("    → 没有可用的当前 IP 对照，仅列出候选。")
+        print()
+
+    print("  说明: 这是 512KB 抽样，不代表 28GB 全程；腾讯云调度通常已经选就近节点。")
+    print("        分片域名可能有多个，换 IP 收益不稳定，工具不会自动写入。")
 
 
 def main():
@@ -2722,6 +2827,7 @@ def main():
   6) 从备份恢复 hosts
   7) 按默认地址检测（hosts 现有 + 内置默认，不依赖日志）
   9) IP 版本 / IPv6 设置（当前：%s）
+ 10) 资源包 CDN 诊断（只读，看看 hosts 有没有优化空间）
   0) 退出
 """ % IP_MODE_SHORT.get(IP_MODE, IP_MODE))
         choice = ask("请选择: ").strip()
