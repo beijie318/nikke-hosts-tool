@@ -123,11 +123,11 @@ SEEDS = {
 for _d, _, _ in DOMAINS:
     SEEDS.setdefault(_d, []).append("43.174.250.69")
 
-# 内置 IPv6 候选：CloudFront 的 IPv6 边缘。
-# 这些地址是 2026-12-13 从 UsbEAm Hosts Editor 的 NIKKE 规则里取出的，
-# 逐个实测过：TCP 443 可连，证书 SAN = *.nikke-kr.com / nikke-kr.com，严格链校验 OK。
-# 它们只对 cloud.nikke-kr.com 这条通过验证（其它 -lobby / -match 的证书不对或已过期），
-# 所以只挂在资源下载域名上。CloudFront 地址会漂移，跑菜单 1/2 会自动复测并重选。
+# 内置 IPv6 兜底候选：
+# - CloudFront 边缘（2026-12-13 从 UsbEAm 的 NIKKE 规则取出，实测证书有效）
+# - EdgeOne 边缘（2026-12-14 用境外 DNS 查 EdgeOne 探针域名得到，逐个过证书）
+# 只收已经验证过证书的「域名 -> 地址」组合；主域名 nikke-jp/kr/en 目前没有找到
+# 证书匹配的 IPv6 边缘，所以不在表里。地址会漂移，菜单 1/2 会自动动态复测。
 BUILTIN_V6_SEEDS = {
     "cloud.nikke-kr.com": [
         "2600:9000:20ef:e200:b:7be6:e1c0:93a1",
@@ -141,7 +141,20 @@ BUILTIN_V6_SEEDS = {
         "2600:9000:201d:5400:18:a6f3:c0:21",
         "2600:9000:28ac:2600:1d:4618:5c80:21",
     ],
+    "cos-dev.nikke-kr.com": ["240d:c010:15c:1::158"],
+    "us-lobby.nikke-kr.com": ["240d:c010:15c:1::158"],
+    "us-match.nikke-kr.com": ["240d:c010:15c:1::158"],
 }
+for _d in (
+        "jp-lobby.nikke-kr.com", "jp-match.nikke-kr.com",
+        "kr-lobby.nikke-kr.com", "kr-match.nikke-kr.com",
+        "global-lobby.nikke-kr.com", "global-match.nikke-kr.com",
+        "sea-lobby.nikke-kr.com", "sea-match.nikke-kr.com",
+        "hmt-lobby.nikke-kr.com", "hmt-match.nikke-kr.com"):
+    BUILTIN_V6_SEEDS[_d] = [
+        "240d:c010:81:2:2c00::3c",
+        "240d:c010:81:2:2c00::59",
+    ]
 
 # 用仍在 CloudFront 上的 AWS 域名做“探针”：查它们的 AAAA 就能拿到当前
 # CloudFront IPv6 边缘地址，再逐个用目标域名证书验证。这样地址会随 AWS 更新，
@@ -150,6 +163,22 @@ CLOUDFRONT_V6_DONORS = (
     "d1.awsstatic.com",
     "aws.amazon.com",
     "docs.aws.amazon.com",
+)
+
+# 用仍然启用 IPv6 的 EdgeOne（腾讯）域名做探针。注意必须通过境外/公共 DNS 查，
+# 本地 DNS 会返回 240e: 段的国内节点，那些节点对游戏证书不匹配。
+EDGEONE_V6_DONORS = (
+    "www.qq.com",
+    "edgeone.ai",
+    "www.tencent.com",
+    "cloud.tencent.com",
+    "dnspod.cn",
+)
+EDGEONE_DNS_SERVERS = (
+    "2606:4700:4700::1111",    # Cloudflare
+    "2606:4700:4700::1001",
+    "2001:4860:4860::8888",    # Google
+    "2620:fe::fe",             # Quad9
 )
 
 ctx = ssl.create_default_context()
@@ -1221,6 +1250,72 @@ def discover_cloudfront_v6(target_domain, limit=4):
     return list(result)
 
 
+_EDGEONE_DISCOVERY = {}
+_EDGEONE_POOL = (0.0, [])
+EDGEONE_DISCOVERY_TTL = 300
+
+
+def edgeone_v6_pool():
+    """查 EdgeOne 探针域名的 AAAA，返回当前 IPv6 边缘地址池。
+
+    必须用境外/公共 DNS（Cloudflare/Google/Quad9）查：本地 DNS 会返回
+    `240e:` 段的国内节点，那些节点对 NIKKE 的证书不匹配。
+    """
+    global _EDGEONE_POOL
+    now = time.time()
+    ts, cached = _EDGEONE_POOL
+    if ts and now - ts < EDGEONE_DISCOVERY_TTL:
+        return list(cached)
+    if not ipv6_egress_ok():
+        return []
+
+    out = []
+    for donor in EDGEONE_V6_DONORS:
+        ips = []
+        for server in EDGEONE_DNS_SERVERS:
+            ips = dns_query(server, donor, 28)
+            if ips:
+                break
+        for ip in ips[:3]:
+            if ip_is_usable(ip) and ip not in out:
+                out.append(norm_ip(ip))
+    _EDGEONE_POOL = (now, out)
+    return list(out)
+
+
+def discover_edgeone_v6(target_domain, limit=4):
+    """在 EdgeOne IPv6 地址池里找能通过目标域名证书校验的地址。"""
+    target_domain = norm_domain(target_domain)
+    key = (target_domain, limit)
+    now = time.time()
+    cached = _EDGEONE_DISCOVERY.get(key)
+    if cached and now - cached[0] < EDGEONE_DISCOVERY_TTL:
+        return list(cached[1])
+    if not ipv6_egress_ok():
+        return []
+
+    candidates = edgeone_v6_pool()
+
+    def check(ip):
+        ms = tcp_ms(ip, rounds=1, warmup=0)
+        if ms is None:
+            return None
+        chain, _ = strict_tls_check(ip, target_domain)
+        if chain != "OK":
+            return None
+        return ms, ip
+
+    good = []
+    with ThreadPoolExecutor(max_workers=8) as ex:
+        for item in ex.map(check, candidates):
+            if item:
+                good.append(item)
+    good.sort(key=lambda item: (item[0], item[1]))
+    result = [ip for _, ip in good[:limit]]
+    _EDGEONE_DISCOVERY[key] = (now, result)
+    return list(result)
+
+
 # ---------- 检测流程 ----------
 
 def scan(domains, do_speed=False, targets=None):
@@ -1234,9 +1329,10 @@ def scan(domains, do_speed=False, targets=None):
 
     候选地址同时包含 A 和 AAAA：
       - 系统解析
+      - 动态 CloudFront（cloud） / EdgeOne（其它域名）IPv6 边缘，按目标证书筛选
       - hosts 里现有记录（方便复测手动写进去的 IPv6）
       - 内置 IPv4 历史种子
-      - ipv6-seeds.txt 里手填的 IPv6 种子
+      - 内置 IPv6 兜底 + ipv6-seeds.txt 里手填的 IPv6 种子
     """
     if targets is None:
         targets = {"cloud": None, "asset_info": None}
@@ -1257,16 +1353,22 @@ def scan(domains, do_speed=False, targets=None):
         dynamic_v6 = []
         if domain.lower() == "cloud.nikke-kr.com":
             dynamic_v6 = discover_cloudfront_v6(domain)
+            family = "CloudFront"
+        else:
+            dynamic_v6 = discover_edgeone_v6(domain)
+            family = "EdgeOne"
+        if dynamic_v6:
+            print("      动态发现 %d 条 %s IPv6（已过证书校验）"
+                  % (len(dynamic_v6), family))
+        else:
+            dynamic_v6 = [norm_ip(x) for x in
+                          BUILTIN_V6_SEEDS.get(domain, [])
+                          if ip_is_usable(x)]
             if dynamic_v6:
-                print("      动态发现 %d 条 CloudFront IPv6（已过证书校验）"
-                      % len(dynamic_v6))
-            else:
-                dynamic_v6 = [norm_ip(x) for x in
-                              BUILTIN_V6_SEEDS.get(domain, [])
-                              if ip_is_usable(x)]
-                if dynamic_v6:
-                    print("      动态发现失败，改用内置 %d 条 CloudFront IPv6"
-                          % len(dynamic_v6))
+                print("      动态发现失败，改用内置 %d 条 %s IPv6"
+                      % (len(dynamic_v6), family))
+            elif family == "EdgeOne":
+                print("      没有匹配该域名的 EdgeOne IPv6 候选，仍按 IPv4 检测")
         raw_cands = (dns4 + dns6 + hosts_ips(domain)
                      + SEEDS.get(domain, []) + V6_SEEDS.get(domain, [])
                      + dynamic_v6)
@@ -2040,9 +2142,8 @@ def add_v6_candidate():
 def show_v6_seeds():
     title("IPv6 候选")
     print("手填文件: %s" % IPV6_SEEDS_FILE)
-    print("动态发现: cloud.nikke-kr.com 每次检测自动查 AWS CloudFront 域名的 AAAA")
-    print("内置兜底: cloud.nikke-kr.com 的 %d 条 CloudFront IPv6 边缘"
-          % len(BUILTIN_V6_SEEDS.get("cloud.nikke-kr.com", [])))
+    print("动态发现: cloud.nikke-kr.com 查 CloudFront；其它域名查 EdgeOne")
+    print("内置兜底: %d 个域名" % len(BUILTIN_V6_SEEDS))
     if not V6_SEEDS:
         print("\n还没有手填的 IPv6 候选。")
     else:
@@ -2052,12 +2153,14 @@ def show_v6_seeds():
             for ip in ips:
                 print("  %-*s %s" % (width, ip_label(ip), domain))
     print("\n内置兜底地址（动态发现失败时使用）：")
-    width = ip_col_width(BUILTIN_V6_SEEDS.get("cloud.nikke-kr.com", []))
-    for ip in BUILTIN_V6_SEEDS.get("cloud.nikke-kr.com", []):
-        print("  %-*s cloud.nikke-kr.com" % (width, ip_label(ip)))
+    all_builtin = [ip for ips in BUILTIN_V6_SEEDS.values() for ip in ips]
+    width = ip_col_width(all_builtin)
+    for domain, ips in BUILTIN_V6_SEEDS.items():
+        for ip in ips:
+            print("  %-*s %s" % (width, ip_label(ip), domain))
     print()
-    print("程序每次检测还会自动查 AAAA，hosts 里已有的 IPv6 记录也会作为候选。")
-    print("内置/动态 CloudFront 地址只对 cloud.nikke-kr.com 验证通过，其它域名仍需手填。")
+    print("主域名 nikke-jp.com / nikke-kr.com / nikke-en.com 目前没有找到")
+    print("证书匹配的 IPv6 边缘，仍按 IPv4 检测；有地址可手填进 ipv6-seeds.txt。")
     print("手填格式（每行一条，域名在前在后都行）：")
     print("  240e:xxxx::1            nikke-jp.com")
     print("  nikke-jp.com            240e:xxxx::1")

@@ -57,12 +57,15 @@ NIKKE hosts 辅助工具 —— 使用说明
    Windows 在两种地址都存在时一般优先走 IPv6。如果 IPv6 反而更慢，
    用「自动」或「仅 IPv4」。
 
-   注意：这些域名在 DNS 里目前都查不到 AAAA。不过 cloud.nikke-kr.com 能连
-   CloudFront 的 IPv6 边缘，程序会动态查 AWS 的 CloudFront 域名（d1.awsstatic.com、
-   aws.amazon.com、docs.aws.amazon.com）的 AAAA，拿到当前边缘地址，再用游戏证书
-   逐个验证后取最快几条；另外内置 10 条 UsbEAm 地址兜底。菜单 1 / 2 会自动测。
-   其它域名仍然需要菜单 9 -> 2 手填地址。
-   手填后程序会当场测延迟和证书，下次检测会自动带上这条候选。
+   注意：这些域名在 DNS 里目前都查不到 AAAA。但 cloud.nikke-kr.com 走
+   CloudFront，其它域名大多走腾讯 EdgeOne；程序会对每个域名动态查探针域名的
+   AAAA，拿到当前边缘地址，再用该域名自己的证书逐个验证后取最快几条。
+   cloud 的探针是 AWS 域名，其它域名用 www.qq.com / www.tencent.com /
+   cloud.tencent.com / dnspod.cn 等 EdgeOne 域名；动态失败时用内置地址兜底。
+
+   目前 nikke-jp.com / nikke-kr.com / nikke-en.com 还没有找到证书匹配的
+   IPv6 地址，会继续按 IPv4 检测；其它 *.nikke-kr.com 一般能匹配到。
+   如果你有主域名的可用 IPv6 地址，菜单 9 -> 2 手填即可。
 
    只接受全局 IPv6；fe80:: 链路本地、fc00:: 内网、::1 回环都不写入。
    写入时会删除同一域名下旧的另一族记录，避免旧 AAAA 抢在 IPv4 前面生效；

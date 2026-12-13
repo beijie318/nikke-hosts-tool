@@ -1,6 +1,6 @@
 # NIKKE 国际服 hosts 变更记录（IPv6 / 双栈）
 
-- 变更时间：2026-12-13
+- 变更时间：2026-12-14
 - 变更范围：`ping-tool/nikke_ping_tool.py`、`tools/` 下的探测脚本、README / 使用说明
 - 新增测试：`tests/test_ipv6_hosts.py`
 
@@ -12,12 +12,16 @@
 先核实了一件事：用 `223.5.5.5`、`1.1.1.1`、`8.8.8.8` 和 AliDNS 的 IPv6 DNS
 分别查这 17 个游戏域名的 AAAA，**DNS 里全部为空**。但 UsbEAm Hosts Editor 的
 NIKKE 规则里有一批 `2600:9000::/28` 的 CloudFront IPv6 地址，实测可以直接用 SNI
-连上 `cloud.nikke-kr.com`，证书 `*.nikke-kr.com` 严格校验通过。因此这次做成
-「动态发现当前 CloudFront IPv6 边缘 + 内置 10 条兜底」，而不是只写死一份地址。
+连上 `cloud.nikke-kr.com`，证书 `*.nikke-kr.com` 严格校验通过。
+
+进一步实测发现其余游戏域名大多走腾讯 EdgeOne，用云上其他 EdgeOne 域名的 AAAA
+也能找到 IPv6 边缘；逐个用游戏域名证书验证后，`cos-dev`、`us-*`、各服
+`-lobby` / `-match` 都能匹配到。因此 0.4.0 做成「每个域名都动态做 IPv6 匹配」，
+不再只给 cloud 一条挂地址。
 
 ## 二、IPv6 候选来源
 
-1. 内置 CloudFront IPv6 候选（仅 `cloud.nikke-kr.com`）
+1. 动态 CloudFront（cloud）/ EdgeOne（其它域名）IPv6 匹配 + 内置兜底
 2. 系统解析器的 A / AAAA；拿不到可用地址时用内置公共 IPv6 DNS 兜底
 3. hosts 里已经存在的 IPv6 行（复测时自动带上）
 4. `ping-tool/ipv6-seeds.txt`（菜单 9 → 2 添加，或手工编辑）
@@ -33,9 +37,11 @@ nikke-kr.com        240e:xxxx:xxxx::1
 `fc00::`、`::1`、文档保留段（`2001:db8::`）都会被拒绝。解析结果会压缩成最短形式，
 IPv4-mapped 地址还原成 IPv4。
 
-### CloudFront IPv6 动态发现 + 内置兜底
+### 动态 CloudFront / EdgeOne IPv6 匹配 + 内置兜底
 
-`cloud.nikke-kr.com` 每次检测都会：
+每个域名每次检测都会走自己的动态匹配：
+
+**cloud.nikke-kr.com（CloudFront）**
 
 1. 查 `d1.awsstatic.com`、`aws.amazon.com`、`docs.aws.amazon.com` 的 AAAA
 2. 拿到 AWS 当前 CloudFront 边缘地址（每个域名最多取前 3 条）
@@ -43,25 +49,31 @@ IPv4-mapped 地址还原成 IPv4。
 4. 通过的按 TCP 443 延迟排序取最快 4 条
 5. 结果缓存 5 分钟（`CLOUDFRONT_DISCOVERY_TTL`）
 
-动态发现失败时，退回 UsbEAm 规则里的 10 条内置地址：
+**其它域名（EdgeOne）**
 
-```
-2600:9000:20ef:e200:b:7be6:e1c0:93a1
-2600:9000:20ef:f200:b:7be6:e1c0:93a1
-2600:9000:20ef:fc00:b:7be6:e1c0:93a1
-2600:9000:20ea:3c00:1b:ef38:3680:21
-2600:9000:20ea:4000:1b:ef38:3680:21
-2600:9000:20ea:8c00:1b:ef38:3680:21
-2600:9000:201d:1200:18:a6f3:c0:21
-2600:9000:201d:2200:18:a6f3:c0:21
-2600:9000:201d:5400:18:a6f3:c0:21
-2600:9000:28ac:2600:1d:4618:5c80:21
-```
+1. 用内置的 Cloudflare/Google/Quad9 IPv6 DNS 查 `www.qq.com`、`edgeone.ai`、
+   `www.tencent.com`、`cloud.tencent.com`、`dnspod.cn` 的 AAAA
+   - 必须用境外/公共 DNS；本地 DNS 返回的 `240e:` 国内节点证书不匹配
+2. 得到当前 EdgeOne IPv6 边缘地址池（`edgeone_v6_pool`）
+3. 逐个用目标域名做严格 TLS 校验，按延迟取最快 4 条
+4. 结果缓存 5 分钟（`EDGEONE_DISCOVERY_TTL`）
 
-- 只对 `cloud.nikke-kr.com` 验证通过；`cos-dev` 证书不匹配，`-lobby` / `-match`
-  证书已过期，所以没有挂到其它域名
-- 探针域名的 AAAA 也可能被 DNS 污染；拿不到就自动用内置 DNS 兜底，再不行用 10 条内置地址
-- CloudFront 地址会漂移，动态发现每次都会拿新的；失效地址不会进入候选
+实测结果：
+
+| 域名 | 结果 |
+|---|---|
+| `cloud.nikke-kr.com` | CloudFront，4 条 |
+| `cos-dev` / `us-lobby` / `us-match` | EdgeOne `240d:c010:15c:1::158` |
+| `jp` / `kr` / `global` / `sea` / `hmt` 的 `-lobby` / `-match` | EdgeOne `240d:c010:81:2:2c00::*` |
+| `nikke-jp.com` / `nikke-kr.com` / `nikke-en.com` | 暂无证书匹配的 IPv6 地址 |
+
+动态失败时的内置兜底：
+
+- `cloud`：UsbEAm 的 10 条 CloudFront 地址
+- `cos-dev` / `us-*`：`240d:c010:15c:1::158`
+- 其它 `-lobby` / `-match`：`240d:c010:81:2:2c00::3c` / `::59`
+
+地址会漂移，动态发现每次都会拿新的；失效地址不会进入候选。主域名目前只能继续用 IPv4。
 
 ### 内置 IPv6 DNS 备用解析
 
@@ -132,8 +144,8 @@ Windows 按 RFC 6724 优先走 IPv6，新写的 IPv4 看起来成功但根本不
 1. 语法：`python -m py_compile ping-tool/nikke_ping_tool.py` 通过
 2. 配置读写、IPv6 种子、hosts 行解析、映射解析、四种模式选择、
    单/双栈写入、旧 AAAA 清理、多域名行拆分、幂等性、BOM/GBK 注释保留、
-   脏映射拒绝、方括号地址规范化、DNS 报文解析与兜底逻辑、内置 CloudFront 候选、
-   动态发现与缓存：37 个单元测试全部通过
+   脏映射拒绝、方括号地址规范化、DNS 报文解析与兜底逻辑、CloudFront/EdgeOne
+   动态发现与缓存：40 个单元测试全部通过
 3. 单元测试不联网、不写系统 hosts；每个用例在仓库下的临时目录里建独立 hosts
 4. IPv6 的 TCP / TLS 路径用公网 IPv6 做过实测：
    `2400:3200::1`（`dns.alidns.com`）延迟 49ms，SAN 匹配，严格链校验 `OK`
@@ -141,13 +153,15 @@ Windows 按 RFC 6724 优先走 IPv6，新写的 IPv4 看起来成功但根本不
    返回 `2400:3200::1` / `2400:3200:baba::1`；查游戏域名 A 返回真实边缘
    `43.174.128.60` / `43.174.128.66`，AAAA 仍为空
 6. CloudFront IPv6 动态发现实测：冷启动 1.7 秒拿到 4 条当前边缘地址，全部通过
-   `cloud.nikke-kr.com` 严格证书校验；5 分钟缓存命中 0.0 秒。完整扫描直接使用
-   这 4 条动态地址（动态成功时不再重复测 10 条内置兜底）
-7. 内置 10 条地址首次逐条实测：TCP 443 均可连，证书 SAN = `*.nikke-kr.com` /
+   `cloud.nikke-kr.com` 严格证书校验；5 分钟缓存命中 0.0 秒
+7. EdgeOne IPv6 动态发现实测：地址池 5 条（`240d:c010:15c:1::158` 和
+   `240d:c010:81:2:2c00::3b/3c/3d/59`），`cos-dev` / `us-*` / 各服
+   `-lobby` / `-match` 均能匹配到证书有效的地址；`nikke-jp/kr/en` 无匹配
+8. 内置 IPv6 兜底地址首次逐条实测：TCP 443 均可连，证书 SAN = `*.nikke-kr.com` /
    `nikke-kr.com`，严格链校验 `OK`；后续复测出现过单条瞬时失败，属正常网络抖动，
-   扫描会自动跳过
-8. DNS 本身没有 AAAA；动态 CloudFront 发现和内置地址是例外。其它域名仍没有
-   可用的 IPv6 候选，需要手填或等 CDN 开通
+   会自动跳过
+9. DNS 本身没有 AAAA；动态 CloudFront/EdgeOne 发现和内置地址是例外。主域名
+   `nikke-jp/kr/en` 仍没有可用的 IPv6 候选，需要手填或等 CDN 开通
 
 ```powershell
 python -m unittest discover -s tests -v
@@ -155,8 +169,8 @@ python -m unittest discover -s tests -v
 
 ## 七、已知限制
 
-- DNS 里游戏域名没有 AAAA；`cloud.nikke-kr.com` 有内置 CloudFront IPv6，
-  其它域名不做手动种子时没有 IPv6 候选
+- DNS 里游戏域名没有 AAAA；`cloud` 有 CloudFront、其它 `*.nikke-kr.com` 有 EdgeOne
+  动态候选，主域名 `nikke-jp/kr/en` 暂无 IPv6
 - `fe80::` 链路本地地址无法写入 hosts（缺少 zone ID），工具会拒绝
 - 双栈模式下 Windows 通常优先 IPv6；如果实测 IPv6 更慢，应使用自动或仅 IPv4
 - 本机 IPv6 出口探测只用于提示，探测失败不会丢弃手动填写的候选地址

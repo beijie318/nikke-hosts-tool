@@ -87,24 +87,36 @@ jp-lobby.nikke-kr.com        v4 43.174.250.69      hosts   179ms      OK        
 
 ## IPv6 / 双栈
 
-### 现状：DNS 里没有 AAAA，但 CloudFront 有 IPv6 边缘
+### 现状：DNS 没有 AAAA，但 CloudFront / EdgeOne 有 IPv6 边缘
 
 2026-12-13 用系统 DNS、`223.5.5.5`、`1.1.1.1`、`8.8.8.8` 和 AliDNS 的 IPv6 DNS
 分别查过，17 个游戏域名在 DNS 里**都没有 AAAA**（部分公共 DNS 还会返回 `127.0.0.1` / `0.0.0.1`）。
-但 `cloud.nikke-kr.com` 走的是 CloudFront，CloudFront 的 IPv6 边缘地址可以直接用
-SNI 连上它，证书是 `*.nikke-kr.com`。UsbEAm Hosts Editor 测到的就是这类地址。
+但 `cloud.nikke-kr.com` 走 CloudFront，其余大部分走腾讯 EdgeOne；这两家都有 IPv6 边缘，
+用 SNI 可以直接连上游戏域名，证书是 `*.nikke-kr.com`。UsbEAm 测到的就是这类地址。
 
-工具每次检测 `cloud.nikke-kr.com` 时会**动态发现当前 CloudFront IPv6 边缘地址**：
-查 `d1.awsstatic.com`、`aws.amazon.com`、`docs.aws.amazon.com` 的 AAAA，拿到 AWS 当前的
-边缘 IP，再用 `cloud.nikke-kr.com` 的证书逐个严格校验，取最快的 4 条。另外内置了
-10 条 UsbEAm 里取出的地址作为兜底。所以 `cloud.nikke-kr.com` 开箱就能测 IPv6；
-其它域名仍然只能手填。
+工具现在会对**每个域名**做动态 IPv6 匹配：
+
+- `cloud.nikke-kr.com`：查 CloudFront 探针域名的 AAAA
+- 其它域名：查 EdgeOne 探针域名的 AAAA
+- 每条地址都用**目标域名**做严格 TLS 校验（链 + 域名 + 有效期），通过的才进入候选
+- 每个域名取最快 4 条；结果缓存 5 分钟；失败时用内置地址兜底
+
+实测能匹配到的域名：
+
+| 域名 | IPv6 来源 | 结果 |
+|---|---|---|
+| `cloud.nikke-kr.com` | CloudFront | ✅ 有 |
+| `cos-dev.nikke-kr.com` | EdgeOne | ✅ `240d:c010:15c:1::158` |
+| `us-lobby` / `us-match` | EdgeOne | ✅ `240d:c010:15c:1::158` |
+| `jp` / `kr` / `global` / `sea` / `hmt` 的 `-lobby` / `-match` | EdgeOne | ✅ `240d:c010:81:2:2c00::*` |
+| `nikke-jp.com` / `nikke-kr.com` / `nikke-en.com` | EdgeOne | ❌ 暂无证书匹配的 IPv6 地址 |
+
+主域名目前只能继续走 IPv4；如果以后找到可用的 IPv6 地址，菜单 9 → 2 手填即可。
 
 ### IPv6 候选的来源
 
-1. **动态 CloudFront IPv6 发现 + 内置兜底**：只针对 `cloud.nikke-kr.com`。每次检测从
-   AWS 的 CloudFront 域名 AAAA 里取当前边缘地址，逐个用游戏证书验证后取最快几条；
-   UsbEAm 里那 10 条作为兜底。地址会漂移，每次检测都会重新发现（缓存 5 分钟）。
+1. **动态 CloudFront / EdgeOne IPv6 匹配**：每次检测都查当前边缘地址，逐个用目标证书
+   验证后取最快几条。地址会漂移，所以不依赖一份写死的列表；动态失败时用内置兜底。
 2. **系统 DNS + 内置 IPv6 DNS 兜底**：系统解析拿不到可用 A / AAAA 时（本地 DNS 常见返回
    `127.0.0.1` / `0.0.0.1`），自动用内置的公共 IPv6 DNS 再查一次，详见下一节。
 3. **hosts 里已有的 IPv6 行**：菜单 1 / 2 / 3 会把它当候选重新测，不用担心手写的地址被忽略。
@@ -119,9 +131,9 @@ nikke-kr.com        240e:xxxx:xxxx::1
 只接受**全局单播**地址。`fe80::` 链路本地（hosts 里无法可靠指定 zone ID）、`fc00::` 内网、
 `::1` 回环都会被拒绝；文档保留段（如 `2001:db8::`）也不会当成真地址。
 
-### CloudFront IPv6（动态发现 + 内置兜底）
+### 动态 IPv6 匹配（覆盖所有域名）
 
-`cloud.nikke-kr.com` 走 CloudFront。程序会向这些仍然启用 IPv6 的 AWS 域名查 AAAA：
+**CloudFront 探针**（只用于 `cloud.nikke-kr.com`）：
 
 ```
 d1.awsstatic.com
@@ -129,28 +141,28 @@ aws.amazon.com
 docs.aws.amazon.com
 ```
 
-拿到的是 AWS **当前**的 CloudFront 边缘地址，不是写死的旧地址。每条地址都要通过
-`cloud.nikke-kr.com` 的严格 TLS 校验（证书链 + 域名 + 有效期），再按 TCP 443 延迟
-取最快的 4 条。结果缓存 5 分钟，避免菜单 1 连续跑两次时重复发现。
-
-如果这些探针域名连不上，则退回 UsbEAm 列表里的 10 条内置地址：
+**EdgeOne 探针**（用于其余域名）：
 
 ```
-2600:9000:20ef:e200:b:7be6:e1c0:93a1
-2600:9000:20ef:f200:b:7be6:e1c0:93a1
-2600:9000:20ef:fc00:b:7be6:e1c0:93a1
-2600:9000:20ea:3c00:1b:ef38:3680:21
-2600:9000:20ea:4000:1b:ef38:3680:21
-2600:9000:20ea:8c00:1b:ef38:3680:21
-2600:9000:201d:1200:18:a6f3:c0:21
-2600:9000:201d:2200:18:a6f3:c0:21
-2600:9000:201d:5400:18:a6f3:c0:21
-2600:9000:28ac:2600:1d:4618:5c80:21
+www.qq.com
+edgeone.ai
+www.tencent.com
+cloud.tencent.com
+dnspod.cn
 ```
 
-这 10 条只对 `cloud.nikke-kr.com` 验证通过；`-lobby` / `-match` 的证书要么不匹配、
-要么已过期，所以没有挂到其它域名。CloudFront 地址会变，动态发现失败时，
-把 UsbEAm 里新测到的地址通过菜单 9 → 2 加进来即可。
+EdgeOne 的 AAAA 必须用**境外/公共 DNS** 查询（程序用内置的 Cloudflare/Google/Quad9
+IPv6 DNS）。本地 DNS 会返回 `240e:` 段的国内节点，那些节点对游戏证书不匹配。
+
+每条探针地址都要通过目标域名的严格 TLS 校验，再按 TCP 443 延迟取最快 4 条；
+结果缓存 5 分钟。动态发现失败时退回内置地址：
+
+- `cloud.nikke-kr.com`：10 条 CloudFront 地址
+- `cos-dev` / `us-lobby` / `us-match`：EdgeOne `240d:c010:15c:1::158`
+- 其它 `-lobby` / `-match`：EdgeOne `240d:c010:81:2:2c00::3c` / `::59`
+
+菜单 9 → 3 可以查看所有内置和手填候选。内置地址同样会漂移，长期使用请以每次
+检测的动态结果为准。
 
 > 用 zip / exe 运行时，`config.json` 和 `ipv6-seeds.txt` 就在程序所在目录，
 > 与 `apply-log.txt`、`hosts-recommended.txt` 同级；源码运行时在 `ping-tool/` 下。
@@ -175,8 +187,8 @@ docs.aws.amazon.com
 > 所以就算 DNS 被投毒，也不会直接把错误节点写进 hosts。
 
 重要：内置 DNS 本身**不会凭空生成游戏域名的 AAAA**。`cloud.nikke-kr.com` 的 IPv6
-来自上面的内置 CloudFront 候选，不依赖 DNS AAAA；其它域名仍然没有 AAAA，
-只能等 CDN 开通或手填 IPv6 候选。
+来自 CloudFront 动态发现，其它 `*.nikke-kr.com` 的 IPv6 来自 EdgeOne 动态发现或内置地址；
+主域名 `nikke-jp/kr/en` 仍然没有 AAAA，只能等 CDN 开通或手填。
 
 ### 写入模式（菜单 9 → 1）
 
@@ -234,9 +246,9 @@ Windows 的 hosts 文件支持 IPv6 字面量（系统默认模板里就有一�
 7. **延迟测量要预热。** 首次 TCP 建连含 DNS/路由缓存未命中开销，实测虚高
    50%~100%（`43.174.12.42` 冷启动 128ms、预热后 64ms）。工具会先预热 1 次
    再测 4 次取最优。
-8. **DNS 没有 AAAA ≠ 没有 IPv6 节点。** `cloud.nikke-kr.com` 的 DNS 只有 A，
-   但 CloudFront 的 IPv6 边缘用 SNI 可以正常握手，证书也匹配 `*.nikke-kr.com`。
-   工具会动态查 AWS CloudFront 域名的 AAAA 来发现这些地址，UsbEAm 里那 10 条作兜底。
+8. **DNS 没有 AAAA ≠ 没有 IPv6 节点。** 游戏域名的 DNS 只有 A，但 CloudFront
+   （`cloud`）和 EdgeOne（其它 `*.nikke-kr.com`）的 IPv6 边缘用 SNI 可以正常握手，
+   证书也匹配 `*.nikke-kr.com`。工具会动态查这两家的探针域名来发现当前地址。
 
 ## 目录结构
 
@@ -330,7 +342,7 @@ powershell -ExecutionPolicy Bypass -File build.ps1
 
 工作流在 `.github/workflows/build.yml`，用 Windows runner：
 
-- **push / PR**：先跑 37 个单元测试，再打包 exe + zip
+- **push / PR**：先跑 40 个单元测试，再打包 exe + zip
 - **手动**：仓库 Actions → `build` → `Run workflow`
 - **打 tag**：任意 tag（`0.3.0` 或 `v0.3.0` 都行）都会额外创建 GitHub Release，
   自动附上 exe、zip 和 `SHA256SUMS.txt`

@@ -218,6 +218,32 @@ class CloudFrontDiscoveryTest(unittest.TestCase):
                              len(tool.CLOUDFRONT_V6_DONORS))
 
 
+class EdgeOneDiscoveryTest(unittest.TestCase):
+    def test_pool_queries_public_dns(self):
+        with mock.patch.object(tool, "ipv6_egress_ok", return_value=True), \
+                mock.patch.object(tool, "_EDGEONE_POOL", (0.0, [])), \
+                mock.patch.object(tool, "dns_query",
+                                  side_effect=lambda server, donor, qtype: [V6]) as q:
+            self.assertEqual(tool.edgeone_v6_pool(), [V6])
+            self.assertEqual(q.call_count, len(tool.EDGEONE_V6_DONORS))
+
+    def test_match_uses_target_certificate(self):
+        lat = {V6: 120, V6B: 25}
+        with mock.patch.multiple(tool, _EDGEONE_DISCOVERY={}), \
+                mock.patch.object(tool, "ipv6_egress_ok", return_value=True), \
+                mock.patch.object(tool, "edgeone_v6_pool", return_value=[V6, V6B]), \
+                mock.patch.object(tool, "tcp_ms",
+                                  side_effect=lambda ip, *a, **k: lat[ip]), \
+                mock.patch.object(tool, "strict_tls_check",
+                                  return_value=("OK", "")):
+            self.assertEqual(tool.discover_edgeone_v6(DOMAIN, limit=2),
+                             [V6B, V6])
+
+    def test_no_egress_returns_empty(self):
+        with mock.patch.object(tool, "ipv6_egress_ok", return_value=False):
+            self.assertEqual(tool.discover_edgeone_v6(DOMAIN), [])
+
+
 class HostsParseTest(BaseTest):
     def test_parse_ipv4_ipv6_and_comment(self):
         rec = tool.parse_hosts_line("  1.2.3.4\tnikke-jp.com nikke-kr.com  #UHE_\n")
@@ -477,6 +503,7 @@ class SelectionTest(BaseTest):
         tool.V6_SEEDS[DOMAIN] = [V6]
         lat = {V4: 120, V6: 25}
         with mock.patch.object(tool, "resolve_ips", return_value=[]), \
+                mock.patch.object(tool, "discover_edgeone_v6", return_value=[]), \
                 mock.patch.object(tool, "tcp_ms", side_effect=lambda ip, *a, **k: lat[ip]), \
                 mock.patch.object(tool, "cert_sans", return_value=[DOMAIN]), \
                 mock.patch.object(tool, "strict_tls_check", return_value=("OK", "")), \
