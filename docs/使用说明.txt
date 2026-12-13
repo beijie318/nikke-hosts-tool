@@ -77,11 +77,13 @@ NIKKE hosts 辅助工具 —— 使用说明
    写入前照常备份，菜单 6 可恢复。
 
    内置了二十多台公共 DNS（AliDNS / DNSPod / 114 / 百度 / CNNIC /
-   Google / Cloudflare / Quad9 / OpenDNS / AdGuard / ControlD 等）。
-   程序每次解析都会把 IPv4 + IPv6 DNS 全部并行查一遍，合并去重，
+   Google / Cloudflare / Quad9 / OpenDNS / AdGuard / ControlD 等），
+   另外加了腾讯云 DNSPod 的 DoH：https://doh.pub/dns-query。
+   程序每次解析都会把 IPv4 + IPv6 DNS 和 DoH 全部并行查一遍，合并去重，
    每个地址族最多取前 20 个候选，避免检测太慢。失败服务器会自动跳过，
    不会改系统 DNS，也不会凭空生成游戏域名的 AAAA。
-   菜单 9 -> 4 测试内置 IPv6 DNS，9 -> 6 测试内置 IPv4 DNS。
+   AWS 没有公开递归 DNS，COS 也不是 DNS；CloudFront 的 A 记录会作为
+   cloud 的额外 IPv4 候选参与检测。菜单 9 -> 4 测试 IPv6 DNS，9 -> 6 测试 IPv4 DNS。
 
    候选地址变多后，程序会先做 0.8 秒快速连接预检，只对最快的一批做
    证书和完整延迟；下载测速先 256KB 粗测（每族前 5 条），再完整测

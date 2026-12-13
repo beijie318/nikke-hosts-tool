@@ -91,6 +91,11 @@ IPV6_DNS_SERVERS = (
 DNS_SERVERS = tuple(dict.fromkeys(IPV4_DNS_SERVERS + IPV6_DNS_SERVERS))
 DNS_TIMEOUT = 1.0
 MAX_RESOLVE_PER_FAMILY = 20
+# 腾讯云 DNSPod 的公共 DoH；AWS 没有公开递归 DNS，COS 也不是 DNS。
+DOH_SERVERS = (
+    "https://doh.pub/dns-query",
+)
+DOH_TIMEOUT = 4.0
 
 IP_MODES = ("auto", "ipv4", "ipv6", "both")
 IP_MODE_LABELS = {
@@ -187,6 +192,7 @@ CLOUDFRONT_V6_DONORS = (
     "aws.amazon.com",
     "docs.aws.amazon.com",
 )
+CLOUDFRONT_V4_DONORS = CLOUDFRONT_V6_DONORS
 
 # 用仍然启用 IPv6 的 EdgeOne（腾讯）域名做探针。注意必须通过境外/公共 DNS 查，
 # 本地 DNS 会返回 240e: 段的国内节点，那些节点对游戏证书不匹配。
@@ -482,7 +488,52 @@ _DNS_CACHE = {}
 _DNS_ALL_CACHE = {}
 _DNS_DEAD = set()
 _DNS_WORKING = None
+_DOH_CACHE = {}
+_DOH_DEAD = set()
 DNS_MAX_WORKERS = 8
+
+
+def doh_query(server, domain, qtype, timeout=DOH_TIMEOUT):
+    """通过 DoH（腾讯云 DNSPod doh.pub）查 A/AAAA。"""
+    try:
+        qname = _dns_encode_name(domain)
+    except (ValueError, UnicodeEncodeError):
+        return None
+    query_id = int.from_bytes(os.urandom(2), "big")
+    packet = (struct.pack("!HHHHHH", query_id, 0x0100, 1, 0, 0, 0)
+              + qname + struct.pack("!HH", qtype, 1))
+    try:
+        req = urllib.request.Request(
+            server, data=packet, method="POST",
+            headers={"Content-Type": "application/dns-message",
+                     "Accept": "application/dns-message",
+                     "User-Agent": "nikke-hosts-tool/0.6.0"})
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            data = resp.read()
+    except Exception:
+        return None
+    return parse_dns_response(data, query_id, qtype)
+
+
+def doh_lookup_all(domain, qtype):
+    """查所有 DoH 源并合并；结果按进程缓存。"""
+    domain = norm_domain(domain)
+    key = (domain, qtype)
+    if key in _DOH_CACHE:
+        return list(_DOH_CACHE[key])
+    out = []
+    for server in DOH_SERVERS:
+        if server in _DOH_DEAD:
+            continue
+        result = doh_query(server, domain, qtype)
+        if result is None:
+            _DOH_DEAD.add(server)
+            continue
+        for ip in result:
+            if ip not in out:
+                out.append(ip)
+    _DOH_CACHE[key] = out
+    return list(out)
 
 
 def dns_lookup(domain, qtype):
@@ -533,23 +584,23 @@ def dns_lookup_all(domain, qtype):
     if ipv6_egress_ok():
         servers.extend(IPV6_DNS_SERVERS)
     servers = [s for s in dict.fromkeys(servers) if s not in _DNS_DEAD]
-    if not servers:
-        _DNS_ALL_CACHE[key] = []
-        return []
-
     out = []
 
     def query(server):
         return server, dns_query(server, domain, qtype)
 
-    with ThreadPoolExecutor(max_workers=DNS_MAX_WORKERS) as ex:
-        for server, result in ex.map(query, servers):
-            if result is None:
-                _DNS_DEAD.add(server)
-                continue
-            for ip in result:
-                if ip not in out:
-                    out.append(ip)
+    if servers:
+        with ThreadPoolExecutor(max_workers=DNS_MAX_WORKERS) as ex:
+            for server, result in ex.map(query, servers):
+                if result is None:
+                    _DNS_DEAD.add(server)
+                    continue
+                for ip in result:
+                    if ip not in out:
+                        out.append(ip)
+    for ip in doh_lookup_all(domain, qtype):
+        if ip not in out:
+            out.append(ip)
     _DNS_ALL_CACHE[key] = out
     return list(out)
 
@@ -1512,6 +1563,45 @@ def discover_cloudfront_v6(target_domain, limit=4):
     return list(result)
 
 
+_CLOUDFRONT_V4_DISCOVERY = {}
+CLOUDFRONT_V4_TTL = 300
+
+
+def discover_cloudfront_v4(target_domain, limit=6):
+    """用 AWS 域名的 A 记录补充 CloudFront IPv4 候选。"""
+    target_domain = norm_domain(target_domain)
+    key = (target_domain, limit)
+    now = time.time()
+    cached = _CLOUDFRONT_V4_DISCOVERY.get(key)
+    if cached and now - cached[0] < CLOUDFRONT_V4_TTL:
+        return list(cached[1])
+
+    candidates = []
+    for donor in CLOUDFRONT_V4_DONORS:
+        for ip in resolve_ips(donor, socket.AF_INET)[:4]:
+            if ip not in candidates:
+                candidates.append(ip)
+
+    def check(ip):
+        ms = quick_tcp(ip)
+        if ms is None:
+            return None
+        chain, _ = strict_tls_check(ip, target_domain, timeout=3)
+        if chain != "OK":
+            return None
+        return ms, ip
+
+    good = []
+    with ThreadPoolExecutor(max_workers=12) as ex:
+        for item in ex.map(check, candidates):
+            if item:
+                good.append(item)
+    good.sort(key=lambda item: (item[0], item[1]))
+    result = [ip for _, ip in good[:limit]]
+    _CLOUDFRONT_V4_DISCOVERY[key] = (now, result)
+    return list(result)
+
+
 _EDGEONE_DISCOVERY = {}
 _EDGEONE_POOL = (0.0, [])
 EDGEONE_DISCOVERY_TTL = 300
@@ -1688,9 +1778,11 @@ def scan(domains, do_speed=False, targets=None):
         dns6 = resolve_ips(domain, socket.AF_INET6)
         if domain.lower() == "cloud.nikke-kr.com":
             dynamic = discover_cloudfront_v6(domain)
+            dynamic_v4 = discover_cloudfront_v4(domain)
         else:
             dynamic = discover_edgeone_v6(domain)
-        return domain, (dns4, dns6, dynamic)
+            dynamic_v4 = []
+        return domain, (dns4, dns6, dynamic, dynamic_v4)
 
     prep = {}
     with ThreadPoolExecutor(max_workers=4) as ex:
@@ -1707,7 +1799,7 @@ def scan(domains, do_speed=False, targets=None):
             if not chan:
                 print("      （没有 cloud 大文件路径，按延迟 + 证书选）")
 
-        dns4, dns6, dynamic_v6 = prep[domain]
+        dns4, dns6, dynamic_v6, dynamic_v4 = prep[domain]
         system_all = set(system_ips(domain, socket.AF_INET)
                          + system_ips(domain, socket.AF_INET6))
         hosts = set(hosts_ips(domain))
@@ -1724,9 +1816,12 @@ def scan(domains, do_speed=False, targets=None):
                       % (len(dynamic_v6), family))
             elif family == "EdgeOne":
                 print("      没有匹配该域名的 EdgeOne IPv6 候选，仍按 IPv4 检测")
+        if dynamic_v4:
+            print("      动态发现 %d 条 AWS CloudFront IPv4（已过证书校验）"
+                  % len(dynamic_v4))
         raw_cands = (dns4 + dns6 + list(hosts)
                      + SEEDS.get(domain, []) + V6_SEEDS.get(domain, [])
-                     + dynamic_v6)
+                     + dynamic_v6 + dynamic_v4)
         cands = []
         for ip in raw_cands:
             if not ip_is_usable(ip):
@@ -2663,8 +2758,8 @@ def ipv6_menu():
         print("  当前写入模式: %s" % IP_MODE_LABELS.get(IP_MODE, IP_MODE))
         print("  配置文件: %s" % CONFIG_FILE)
         print("  候选文件: %s" % IPV6_SEEDS_FILE)
-        print("  内置 DNS: IPv4 %d 台 / IPv6 %d 台（查询时全部并行）"
-              % (len(IPV4_DNS_SERVERS), len(IPV6_DNS_SERVERS)))
+        print("  内置 DNS: IPv4 %d 台 / IPv6 %d 台 / DoH %d 个（查询时全部并行）"
+              % (len(IPV4_DNS_SERVERS), len(IPV6_DNS_SERVERS), len(DOH_SERVERS)))
         print()
         print("  自动模式会同时测 IPv4 / IPv6，每个域名只写实测最优的一行；")
         print("  双栈模式同时写 A + AAAA，Windows 一般优先走 IPv6。")

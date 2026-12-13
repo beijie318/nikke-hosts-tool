@@ -1,7 +1,7 @@
 # NIKKE 国际服 hosts 变更记录（IPv6 / 双栈）
 
 - 变更时间：2026-12-14
-- 版本：0.5.2（测速样本从 3 条扩到约 10 条）
+- 版本：0.6.0（腾讯 DoH + AWS CloudFront IPv4 候选）
 - 变更范围：`ping-tool/nikke_ping_tool.py`、`tools/` 下的探测脚本、README / 使用说明
 - 新增测试：`tests/test_ipv6_hosts.py`
 
@@ -241,6 +241,19 @@ IPv6 也容易被挤掉。现在：
 - 去重后通常测 8~10 条，IPv4 / IPv6 都覆盖
 - 代价是完整检测多花几秒到十几秒，但不会再只测 3 个
 
+### DNS 来源扩展（0.6.0）
+
+- 新增腾讯云 DNSPod 的公共 DoH：`https://doh.pub/dns-query`
+  - 直接 POST DNS wire 报文，A / AAAA 都查
+  - 与现有 45 台 UDP DNS 并行聚合，结果缓存
+- 新增 AWS CloudFront IPv4 动态候选：
+  - 查 `d1.awsstatic.com` / `aws.amazon.com` / `docs.aws.amazon.com` 的 A 记录
+  - 用 `cloud.nikke-kr.com` 严格证书校验后加入候选
+  - 实测可补出 `13.32.x` / `3.160.x` / `3.171.x` 等当前边缘
+- AWS 没有公开递归 DNS（Route 53 Resolver `169.254.169.253` 只在 VPC 内），
+  腾讯云 COS 也不是 DNS，所以没有把这两个误加进 DNS 服务器列表；
+  它们分别以 CloudFront 候选和资源诊断的方式参与
+
 ## 三、写入模式
 
 新增 `config.json`（环境变量 `NIKKE_TOOL_IP_MODE` 可覆盖）：
@@ -300,7 +313,7 @@ Windows 按 RFC 6724 优先走 IPv6，新写的 IPv4 看起来成功但根本不
 2. 配置读写、IPv6 种子、hosts 行解析、映射解析、四种模式选择、
    单/双栈写入、旧 AAAA 清理、多域名行拆分、幂等性、BOM/GBK 注释保留、
    脏映射拒绝、方括号地址规范化、DNS 报文解析与兜底逻辑、CloudFront/EdgeOne
-   动态发现与缓存、自动测速路径、多 DNS 聚合、系统 DNS 标记、双栈测速、在线地址拉取、镜像回退、资源 CDN 诊断、实际分片测速：56 个单元测试全部通过
+   动态发现与缓存、自动测速路径、多 DNS 聚合、系统 DNS 标记、双栈测速、在线地址拉取、镜像回退、资源 CDN 诊断、实际分片测速、DoH、AWS IPv4：59 个单元测试全部通过
 3. 单元测试不联网、不写系统 hosts；每个用例在仓库下的临时目录里建独立 hosts
 4. IPv6 的 TCP / TLS 路径用公网 IPv6 做过实测：
    `2400:3200::1`（`dns.alidns.com`）延迟 49ms，SAN 匹配，严格链校验 `OK`

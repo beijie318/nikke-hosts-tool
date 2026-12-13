@@ -117,9 +117,10 @@ jp-lobby.nikke-kr.com        v4 43.174.250.69      hosts   179ms      OK        
 ### IPv6 候选的来源
 
 1. **动态 CloudFront / EdgeOne IPv6 匹配**：每次检测都查当前边缘地址，逐个用目标证书
-   验证后取最快几条。地址会漂移，所以不依赖一份写死的列表；动态失败时用内置兜底。
-2. **系统 DNS + 全部内置公共 DNS**：系统解析先跑，再把内置的 IPv4 / IPv6 DNS
-   全部并行查一遍，合并 A / AAAA；本地 DNS 返回 `127.0.0.1` / `0.0.0.1` 时也能拿到真实边缘。
+   验证后取最快几条。CloudFront 还会用 AWS 域名的 A 记录补充 IPv4 候选；动态失败时用内置兜底。
+2. **系统 DNS + 全部内置公共 DNS + 腾讯 DoH**：系统解析先跑，再把内置的 IPv4 / IPv6 DNS
+   和 `https://doh.pub/dns-query` 全部并行查一遍，合并 A / AAAA；本地 DNS 返回
+   `127.0.0.1` / `0.0.0.1` 时也能拿到真实边缘。
 3. **hosts 里已有的 IPv6 行**：菜单 1 / 2 / 3 会把它当候选重新测，不用担心手写的地址被忽略。
 4. **`ping-tool/ipv6-seeds.txt`**：菜单 9 → 2 添加，或手动编辑。格式：
 
@@ -175,6 +176,11 @@ IPv6 DNS）。本地 DNS 会返回 `240e:` 段的国内节点，那些节点对�
 - **国内**：AliDNS、DNSPod / 腾讯、114DNS、百度、CNNIC、Quad101
 - **海外**：Google、Cloudflare、Quad9、OpenDNS、AdGuard、ControlD、
   DNS.SB、NextDNS、UncensoredDNS
+- **DoH**：腾讯云 DNSPod `https://doh.pub/dns-query`
+
+AWS 没有公开递归 DNS（Route 53 Resolver 的 `169.254.169.253` 只在 VPC 内），
+腾讯云 COS 本身也不是 DNS，所以没有硬加这两个“DNS 服务器”；AWS CloudFront 的 A
+记录改为作为 cloud 的额外 IPv4 候选来源。
 
 每次解析都会把这些服务器**全部并行查一遍**（IPv6 DNS 需要本机有 IPv6 出口），
 把不同 DNS 视角下的 A / AAAA 合并去重，而不是只问系统 DNS。失败的服务器本进程内
@@ -383,7 +389,7 @@ powershell -ExecutionPolicy Bypass -File build.ps1
 
 工作流在 `.github/workflows/build.yml`，用 Windows runner：
 
-- **push / PR**：先跑 56 个单元测试，再打包 exe + zip
+- **push / PR**：先跑 59 个单元测试，再打包 exe + zip
 - **手动**：仓库 Actions → `build` → `Run workflow`
 - **打 tag**：任意 tag（`0.3.0` 或 `v0.3.0` 都行）都会额外创建 GitHub Release，
   自动附上 exe、zip 和 `SHA256SUMS.txt`

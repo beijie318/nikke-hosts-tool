@@ -13,6 +13,7 @@ import ipaddress
 import json
 import os
 import shutil
+import socket
 import struct
 import time
 import unittest
@@ -27,6 +28,7 @@ tool = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(tool)
 
 V4 = "43.174.12.42"
+V4B = "43.174.12.99"
 V6 = "240e:353:3002:c600::1"
 V6B = "2600:9000:20ef:fc00:b:7be6:e1c0:93a1"
 DOMAIN = "test.nikke-kr.com"
@@ -182,6 +184,28 @@ class DnsTest(unittest.TestCase):
                                   side_effect=AssertionError("不应查内置 DNS")):
             self.assertEqual(tool.system_ips(DOMAIN), [V4, V6])
 
+    def test_doh_query_parses_dns_message(self):
+        class FakeResponse:
+            def __init__(self, body):
+                self.body = body
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self):
+                return self.body
+
+        def fake_urlopen(req, timeout=None):
+            qid = struct.unpack("!H", req.data[:2])[0]
+            body = self.response(qid, DOMAIN, 1, [(1, socket.inet_aton(V4))])
+            return FakeResponse(body)
+
+        with mock.patch.object(tool.urllib.request, "urlopen", side_effect=fake_urlopen):
+            self.assertEqual(tool.doh_query("https://doh.test/", DOMAIN, 1), [V4])
+
     def test_resolve_ips_uses_dns_fallback_per_family(self):
         def fake_lookup(domain, qtype):
             return [V4] if qtype == 1 else [V6]
@@ -198,7 +222,9 @@ class DnsTest(unittest.TestCase):
                 tool,
                 IPV4_DNS_SERVERS=("1.1.1.1", "8.8.8.8"),
                 IPV6_DNS_SERVERS=(),
-                _DNS_ALL_CACHE={}, _DNS_DEAD=set()), \
+                DOH_SERVERS=(),
+                _DNS_ALL_CACHE={}, _DNS_DEAD=set(),
+                _DOH_CACHE={}, _DOH_DEAD=set()), \
                 mock.patch.object(tool, "ipv6_egress_ok", return_value=False), \
                 mock.patch.object(tool, "dns_query",
                                   side_effect=lambda server, domain, qtype: [V4]) as query:
@@ -246,6 +272,27 @@ class CloudFrontDiscoveryTest(unittest.TestCase):
             self.assertEqual(tool.discover_cloudfront_v6(DOMAIN), [V6])
             self.assertEqual(resolver.call_count,
                              len(tool.CLOUDFRONT_V6_DONORS))
+
+
+class CloudFrontV4DiscoveryTest(unittest.TestCase):
+    def test_discovers_and_sorts(self):
+        lat = {V4: 80, V4B: 20}
+        with mock.patch.multiple(tool, _CLOUDFRONT_V4_DISCOVERY={}), \
+                mock.patch.object(tool, "resolve_ips", return_value=[V4, V4B]), \
+                mock.patch.object(tool, "quick_tcp",
+                                  side_effect=lambda ip, *a, **k: lat[ip]), \
+                mock.patch.object(tool, "strict_tls_check",
+                                  return_value=("OK", "")):
+            self.assertEqual(tool.discover_cloudfront_v4(DOMAIN, limit=2),
+                             [V4B, V4])
+
+    def test_rejects_bad_cert(self):
+        with mock.patch.multiple(tool, _CLOUDFRONT_V4_DISCOVERY={}), \
+                mock.patch.object(tool, "resolve_ips", return_value=[V4]), \
+                mock.patch.object(tool, "quick_tcp", return_value=10), \
+                mock.patch.object(tool, "strict_tls_check",
+                                  return_value=("过期", "")):
+            self.assertEqual(tool.discover_cloudfront_v4(DOMAIN), [])
 
 
 class EdgeOneDiscoveryTest(unittest.TestCase):
