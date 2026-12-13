@@ -1,9 +1,12 @@
 # NIKKE hosts 工具
 
 > 给《NIKKE：胜利女神》国际服找一个**自己网络下最快的 CDN 边缘 IP**，写进 hosts，不用加速器也能连。
+> 支持 IPv4 / IPv6 双栈：有 AAAA 就一起测，没有也能手填 IPv6 候选。
 
 [![Platform](https://img.shields.io/badge/platform-Windows-blue)]()
 [![Python](https://img.shields.io/badge/python-3.8%2B-yellow)]()
+[![IPv6](https://img.shields.io/badge/IPv6-supported-blueviolet)]()
+[![build](https://github.com/irisuare/nikke-hosts-tool/actions/workflows/build.yml/badge.svg)](https://github.com/irisuare/nikke-hosts-tool/actions/workflows/build.yml)
 [![License](https://img.shields.io/badge/license-MIT-green)]()
 
 ---
@@ -19,12 +22,13 @@ NIKKE 国际服的客户端连的是 `*.nikke-kr.com` 这类固定域名。有�
 | 选到证书**已过期 3 年**的 IP（SAN 能对上，但游戏拒绝登录） | 用系统根证书做完整链校验，过期单独标出 |
 | 下载域名按延迟选，结果**下资源只有 27 KB/s** | 下载域名单独测真实吞吐 |
 | 测一次就定论，撞上瞬间卡顿误判 | 延迟多次取优、速度两采样取最好 |
+| 只测 IPv4，漏掉更快的 IPv6 边缘 | A / AAAA 一起测，按实测结果选一种写入（也可强制双栈） |
 
 ## 快速开始
 
 ### 下载直接跑（推荐）
 
-去 [Releases](https://github.com/beijie318/nikke-hosts-tool/releases/latest) 下载 `nikke-hosts-tool.exe`，**双击即可**，无需安装 Python。
+去 [Releases](https://github.com/irisuare/nikke-hosts-tool/releases/latest) 下载 `nikke-hosts-tool.exe`，**双击即可**，无需安装 Python。
 
 ```
 菜单 → 选 7（按默认地址检测）→ 结束时输 y 写入 hosts
@@ -38,7 +42,7 @@ NIKKE 国际服的客户端连的是 `*.nikke-kr.com` 这类固定域名。有�
 ### 从源码跑
 
 ```powershell
-git clone https://github.com/beijie318/nikke-hosts-tool.git
+git clone https://github.com/irisuare/nikke-hosts-tool.git
 cd nikke-hosts-tool
 python ping-tool/nikke_ping_tool.py
 ```
@@ -57,20 +61,21 @@ python ping-tool/nikke_ping_tool.py
 | 6 | 从备份恢复 hosts | 几秒 |
 | 7 | 按默认地址检测：hosts 现有记录 + 内置 17 条，不依赖日志 | 约 20–40 秒 |
 | 8 | 返回菜单（操作结束时询问） | 立刻 |
+| 9 | IP 版本 / IPv6 设置：自动 / 仅 IPv4 / 仅 IPv6 / 双栈，添加 IPv6 候选，测内置 IPv6 DNS | 立刻 |
 | 0 | 退出 | — |
 
 ## 检测结果的读法
 
-每个 IP 会同时给三项判断：
+每个 IP 会同时给三项判断，前面会标 `v4` 或 `v6`：
 
 ```
 域名                           IP                   来源      延迟      证书         下载速度
-cloud.nikke-kr.com           108.156.144.16       内置   191ms      OK            -
-nikke-jp.com                 43.174.12.42         内置    68ms      OK            -
-jp-lobby.nikke-kr.com        43.174.250.69       hosts   179ms      OK            -
+cloud.nikke-kr.com           v4 108.156.144.16     内置   191ms      OK            -
+nikke-jp.com                 v4 43.174.12.42       内置    68ms      OK            -
+jp-lobby.nikke-kr.com        v4 43.174.250.69      hosts   179ms      OK            -
 ```
 
-- **延迟**：TCP 443 握手，3 次取最好值
+- **延迟**：TCP 443 握手，预热 1 次后测 4 次取最好值（IPv4 / IPv6 用同一套标准）
 - **证书**：四种状态
   | 状态 | 含义 | 能不能用 |
   |---|---|---|
@@ -79,6 +84,133 @@ jp-lobby.nikke-kr.com        43.174.250.69       hosts   179ms      OK          
   | `过期` | SAN 对但已过期，游戏会拒绝登录 | ❌ |
   | `超时` | 没抓到证书，多为链路拥塞 | 重测一次 |
 - **速度**：只对下载域名测，2MB 采样两次取最好
+
+## IPv6 / 双栈
+
+### 现状：DNS 里没有 AAAA，但 CloudFront 有 IPv6 边缘
+
+2026-12-13 用系统 DNS、`223.5.5.5`、`1.1.1.1`、`8.8.8.8` 和 AliDNS 的 IPv6 DNS
+分别查过，17 个游戏域名在 DNS 里**都没有 AAAA**（部分公共 DNS 还会返回 `127.0.0.1` / `0.0.0.1`）。
+但 `cloud.nikke-kr.com` 走的是 CloudFront，CloudFront 的 IPv6 边缘地址可以直接用
+SNI 连上它，证书是 `*.nikke-kr.com`。UsbEAm Hosts Editor 测到的就是这类地址。
+
+工具每次检测 `cloud.nikke-kr.com` 时会**动态发现当前 CloudFront IPv6 边缘地址**：
+查 `d1.awsstatic.com`、`aws.amazon.com`、`docs.aws.amazon.com` 的 AAAA，拿到 AWS 当前的
+边缘 IP，再用 `cloud.nikke-kr.com` 的证书逐个严格校验，取最快的 4 条。另外内置了
+10 条 UsbEAm 里取出的地址作为兜底。所以 `cloud.nikke-kr.com` 开箱就能测 IPv6；
+其它域名仍然只能手填。
+
+### IPv6 候选的来源
+
+1. **动态 CloudFront IPv6 发现 + 内置兜底**：只针对 `cloud.nikke-kr.com`。每次检测从
+   AWS 的 CloudFront 域名 AAAA 里取当前边缘地址，逐个用游戏证书验证后取最快几条；
+   UsbEAm 里那 10 条作为兜底。地址会漂移，每次检测都会重新发现（缓存 5 分钟）。
+2. **系统 DNS + 内置 IPv6 DNS 兜底**：系统解析拿不到可用 A / AAAA 时（本地 DNS 常见返回
+   `127.0.0.1` / `0.0.0.1`），自动用内置的公共 IPv6 DNS 再查一次，详见下一节。
+3. **hosts 里已有的 IPv6 行**：菜单 1 / 2 / 3 会把它当候选重新测，不用担心手写的地址被忽略。
+4. **`ping-tool/ipv6-seeds.txt`**：菜单 9 → 2 添加，或手动编辑。格式：
+
+```
+# 每行一条，域名在前在后都行
+240e:xxxx:xxxx::1   nikke-jp.com
+nikke-kr.com        240e:xxxx:xxxx::1
+```
+
+只接受**全局单播**地址。`fe80::` 链路本地（hosts 里无法可靠指定 zone ID）、`fc00::` 内网、
+`::1` 回环都会被拒绝；文档保留段（如 `2001:db8::`）也不会当成真地址。
+
+### CloudFront IPv6（动态发现 + 内置兜底）
+
+`cloud.nikke-kr.com` 走 CloudFront。程序会向这些仍然启用 IPv6 的 AWS 域名查 AAAA：
+
+```
+d1.awsstatic.com
+aws.amazon.com
+docs.aws.amazon.com
+```
+
+拿到的是 AWS **当前**的 CloudFront 边缘地址，不是写死的旧地址。每条地址都要通过
+`cloud.nikke-kr.com` 的严格 TLS 校验（证书链 + 域名 + 有效期），再按 TCP 443 延迟
+取最快的 4 条。结果缓存 5 分钟，避免菜单 1 连续跑两次时重复发现。
+
+如果这些探针域名连不上，则退回 UsbEAm 列表里的 10 条内置地址：
+
+```
+2600:9000:20ef:e200:b:7be6:e1c0:93a1
+2600:9000:20ef:f200:b:7be6:e1c0:93a1
+2600:9000:20ef:fc00:b:7be6:e1c0:93a1
+2600:9000:20ea:3c00:1b:ef38:3680:21
+2600:9000:20ea:4000:1b:ef38:3680:21
+2600:9000:20ea:8c00:1b:ef38:3680:21
+2600:9000:201d:1200:18:a6f3:c0:21
+2600:9000:201d:2200:18:a6f3:c0:21
+2600:9000:201d:5400:18:a6f3:c0:21
+2600:9000:28ac:2600:1d:4618:5c80:21
+```
+
+这 10 条只对 `cloud.nikke-kr.com` 验证通过；`-lobby` / `-match` 的证书要么不匹配、
+要么已过期，所以没有挂到其它域名。CloudFront 地址会变，动态发现失败时，
+把 UsbEAm 里新测到的地址通过菜单 9 → 2 加进来即可。
+
+> 用 zip / exe 运行时，`config.json` 和 `ipv6-seeds.txt` 就在程序所在目录，
+> 与 `apply-log.txt`、`hosts-recommended.txt` 同级；源码运行时在 `ping-tool/` 下。
+
+### 内置 IPv6 DNS（备用解析）
+
+程序内置了这些公共 IPv6 DNS，走 UDP 53，**只在本机系统解析某个地址族拿不到可用地址时**
+才查询；查到的地址按进程缓存，不会每个域名都重复问。没有 IPv6 出口时自动跳过，
+不改系统 DNS 设置。
+
+| 服务 | IPv6 地址 |
+|---|---|
+| AliDNS | `2400:3200::1`、`2400:3200:baba::1` |
+| DNSPod / 腾讯 | `2402:4e00::`、`2402:4e00:1::` |
+| Cloudflare | `2606:4700:4700::1111`、`2606:4700:4700::1001` |
+| Google | `2001:4860:4860::8888`、`2001:4860:4860::8844` |
+| Quad9 | `2620:fe::fe`、`2620:fe::9` |
+
+> 114DNS 目前只有 IPv4；百度原来的 IPv6 地址 `2400:da00::6666` 已停用，所以都没收录。
+> 这些是第三方 DNS，查询内容会发到对应服务商；被防火墙拦掉时自动换下一台。
+> 菜单 9 → 4 会逐台测试连通性。DNS 返回的地址仍要过延迟 + 证书校验，
+> 所以就算 DNS 被投毒，也不会直接把错误节点写进 hosts。
+
+重要：内置 DNS 本身**不会凭空生成游戏域名的 AAAA**。`cloud.nikke-kr.com` 的 IPv6
+来自上面的内置 CloudFront 候选，不依赖 DNS AAAA；其它域名仍然没有 AAAA，
+只能等 CDN 开通或手填 IPv6 候选。
+
+### 写入模式（菜单 9 → 1）
+
+| 模式 | 行为 |
+|---|---|
+| **自动**（默认） | 每个域名同时测 A / AAAA，选实测延迟最低（下载域名则吞吐最高）的**一个**地址 |
+| 仅 IPv4 | 只写 A 行 |
+| 仅 IPv6 | 只写 AAAA 行；没有可用 IPv6 的域名跳过 |
+| 双栈 | 同时写 A + AAAA 两行 |
+
+> **为什么默认不双写**：Windows 在 A 和 AAAA 同时存在时通常优先走 IPv6（RFC 6724），
+> 即使实测 IPv4 更快。自动模式只写实际测赢的那一个族；想留两行兜底才用双栈。
+
+> 选「仅 IPv4 / 仅 IPv6」时，如果某个域名在该族里一个可用地址都没有（比如现在所有域名
+> 都没有 AAAA），这个域名会**保持原样**，汇总里标「当前模式跳过」，不会为了强制单栈
+> 把唯一可用的记录删掉。
+
+### 写入时会清理旧记录
+
+对清单里的每个域名，程序会删掉地址不在新清单中的行，**包括另一地址族的旧行**。
+否则旧 AAAA 会继续排在新写的 IPv4 前面，hosts 看起来改了、实际却走了旧节点。
+映射里没有的域名一律不碰，写入前仍然自动备份，菜单 6 可恢复。
+
+### 验证
+
+```powershell
+Resolve-DnsName nikke-jp.com -Type AAAA
+# 或看某个域名现在解析出什么
+python -c "import socket;print(socket.getaddrinfo('nikke-jp.com',443,socket.AF_UNSPEC))"
+```
+
+Windows 的 hosts 文件支持 IPv6 字面量（系统默认模板里就有一行 `::1 localhost`），
+但只对全局地址可靠；链路本地地址在 hosts 里无法可靠指定 zone ID（不同 Windows 版本
+行为不一致），所以本工具直接拒绝。
 
 ## 几个关键结论
 
@@ -102,23 +234,30 @@ jp-lobby.nikke-kr.com        43.174.250.69       hosts   179ms      OK          
 7. **延迟测量要预热。** 首次 TCP 建连含 DNS/路由缓存未命中开销，实测虚高
    50%~100%（`43.174.12.42` 冷启动 128ms、预热后 64ms）。工具会先预热 1 次
    再测 4 次取最优。
+8. **DNS 没有 AAAA ≠ 没有 IPv6 节点。** `cloud.nikke-kr.com` 的 DNS 只有 A，
+   但 CloudFront 的 IPv6 边缘用 SNI 可以正常握手，证书也匹配 `*.nikke-kr.com`。
+   工具会动态查 AWS CloudFront 域名的 AAAA 来发现这些地址，UsbEAm 里那 10 条作兜底。
 
 ## 目录结构
 
 ```
 nikke-hosts-tool/
 ├── ping-tool/                主程序（单文件，无第三方依赖）
-│   ├── nikke_ping_tool.py    全部逻辑
+│   ├── nikke_ping_tool.py    全部逻辑（IPv4 / IPv6 双栈）
 │   ├── 启动.bat              启动器
+│   ├── config.json           写入模式等配置（运行时生成，gitignore 排除）
+│   ├── ipv6-seeds.txt        手填 IPv6 候选（菜单 9 维护，gitignore 排除）
 │   └── python/               内嵌 Python 运行时（gitignore 排除）
 ├── tools/                    独立探测脚本，排查问题时用
-│   ├── probe_hosts.py        候选收集 + 延迟 + 证书
-│   ├── cross_test.py         域名 × IP 交叉矩阵
+│   ├── probe_hosts.py        候选收集（A + AAAA）+ 延迟 + 证书
+│   ├── cross_test.py         域名 × IP 交叉矩阵（含手填 IPv6）
 │   ├── verify_http.py        真实 HTTPS 请求验证
 │   ├── speed_test.py         单轮吞吐测试
 │   ├── speed_multi.py        多轮交错取中位数
-│   ├── apply_hosts.py        按映射表改 hosts
+│   ├── apply_hosts.py        按映射表改 hosts（支持 IPv6）
 │   └── legacy/               早期的 PowerShell 实现（已废弃，仅留档）
+├── tests/
+│   └── test_ipv6_hosts.py    hosts 解析/写入/双栈选择单元测试（不联网）
 ├── assets/
 │   ├── app.ico               应用图标（7 个尺寸，16~256）
 │   └── icon-source.png       图标源素材
@@ -128,10 +267,13 @@ nikke-hosts-tool/
 ├── docs/
 │   ├── 使用说明.txt           给普通用户的图文说明
 │   ├── CHANGELOG-2026-11.md  排查与变更记录
+│   ├── CHANGELOG-2026-12.md  IPv6 / 双栈支持记录
 │   ├── logs/                 各次探测的完整输出
 │   ├── results/              机器可读结果（JSON/CSV）
 │   └── frames/               原始教程视频的关键帧
 ├── build.ps1                 一键打包 exe + zip
+├── .github/workflows/
+│   └── build.yml             云端测试 + 打包 + 发 Release
 ├── .gitattributes            换行符与可执行位规则
 ├── CONTRIBUTING.md
 ├── LICENSE
@@ -141,6 +283,7 @@ nikke-hosts-tool/
 > **不进仓库的部分**（`.gitignore` 排除）：
 > - `release/` — 发布产物 19 MB，走 GitHub Releases 分发
 > - `ping-tool/python/` — 内嵌运行时 21 MB，`build.ps1` 首次构建时自动下载
+> - `ping-tool/config.json`、`ping-tool/ipv6-seeds.txt` — 每台机器的选择和手填地址
 
 ## 开发者：安装预提交钩子
 
@@ -163,6 +306,14 @@ powershell -ExecutionPolicy Bypass -File scripts\install-hooks.ps1
 > 这是社区通用做法。`.gitattributes` 已规定钩子用 LF 换行，避免 Windows 检出后
 > `#!/usr/bin/env python` 变成 `python\r` 在 Linux 上失效。
 
+### 跑测试
+
+IPv6 的解析、hosts 写入、双栈选择都有单元测试，不联网、不改系统 hosts：
+
+```powershell
+python -m unittest discover -s tests -v
+```
+
 ## 自行构建
 
 ```powershell
@@ -174,6 +325,25 @@ powershell -ExecutionPolicy Bypass -File build.ps1
 1. `pip install pyinstaller`（若未安装）
 2. 用 `--runtime-tmpdir .` 打单文件 exe（解压到自己目录，绕开受限的 `%TEMP%`）
 3. 下载官方嵌入式 Python，打包成开箱即用的 zip
+
+### 云端打包（GitHub Actions）
+
+工作流在 `.github/workflows/build.yml`，用 Windows runner：
+
+- **push / PR**：先跑 37 个单元测试，再打包 exe + zip
+- **手动**：仓库 Actions → `build` → `Run workflow`
+- **打 tag**：额外创建 GitHub Release，自动附上 exe、zip 和 `SHA256SUMS.txt`
+- 每次构建的产物也能在该次 Actions 运行的 Artifacts 里下载（保留 14 天）
+
+发版：
+
+```powershell
+git tag v0.3.0
+git push origin v0.3.0
+```
+
+推送 tag 后，Actions 会跑测试 → 打包 → 自动发 Release。Release 里的文件名固定为
+`nikke-hosts-tool.exe` 和 `nikke-hosts-tool.zip`，README 顶部的下载链接不用改。
 
 ## 恢复 / 卸载
 
@@ -191,10 +361,12 @@ powershell -ExecutionPolicy Bypass -File build.ps1
 C:\Windows\System32\drivers\etc\hosts
 ```
 
-把这 17 行（或其中改动过的部分）删掉，或者在行首加 `#` 注释掉：
+把这 17 行（或其中改动过的部分）删掉，或者在行首加 `#` 注释掉。
+如果开了双栈，一个域名会有两行（一行 IPv4、一行 IPv6），两行都要删：
 
 ```
 43.174.12.42    nikke-jp.com
+240e:xxxx:xxxx::1  nikke-jp.com
 43.174.12.42    nikke-kr.com
 43.174.12.42    nikke-en.com
 ...（其余 *.nikke-kr.com 同理）
@@ -213,11 +385,12 @@ ipconfig /flushdns
 程序每次写入前自动备份，位置固定为**程序所在目录下的 `backup\` 文件夹**：
 
 ```
-<程序所在目录>\backup\hosts-YYYYMMDD-HHMMSS.bak
+<程序所在目录>\backup\hosts-YYYYMMDD-HHMMSS-ffffff.bak
 ```
 
 例如 exe 放在 `D:\tools\`，备份就在 `D:\tools\backup\`；用 zip 版解压到 `D:\nikke-hosts\`，
-备份就在 `D:\nikke-hosts\backup\`。文件按时间戳命名，越新越靠后。
+备份就在 `D:\nikke-hosts\backup\`。文件按时间戳命名（`ffffff` 是微秒，避免同一秒内两次写入
+互相覆盖），越新越靠后。
 
 想手动还原最新的那一份（把 `$dir` 换成你的程序目录）：
 
@@ -232,8 +405,13 @@ ipconfig /flushdns
 
 - **这是社区工具，与 SHIFT UP 官方无关。** 修改 hosts 绕过区域可用性在官方条款上不成立，
   可能触发风控，请自行判断是否使用。
-- 只写入 `*.nikke-kr.com` 相关域名，不碰系统其它配置；操作前自动备份。
+- 只写入 NIKKE 相关域名（`*.nikke-kr.com`、`nikke-jp.com` 等），不碰系统其它配置；操作前自动备份。
 - 边缘 IP 会随时间失效，建议一到两周重测一次。
+- **IPv6 需要本机真的有 IPv6 出口。** 写入之前先用菜单 1/2 实测；连不上的 AAAA 只会让登录变慢。
+  自动模式不会写入连不上的地址；双栈模式也只会在 AAAA 通过延迟 + 证书验证时才写第二行。
+- **Windows 优先选 IPv6。** 双栈模式下即使 IPv4 实测更快，系统也可能先走 AAAA。
+  如果游戏变慢，先用菜单 9 切回「自动」或「仅 IPv4」。程序会清掉**本次检测选中了 IPv4
+  的域名**的旧 IPv6 行；如果某个域名没有可用的 IPv4 地址，它会保持原样（避免误删唯一记录）。
 
 ## License
 

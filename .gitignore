@@ -10,6 +10,15 @@ backup/
 _pending.json
 _restore.json
 _default_map.txt
+ping-tool/config.json
+ping-tool/ipv6-seeds.txt
+
+# ---- 本地临时凭据（只在提交时用，切勿入库）----
+.github_token
+.env
+
+# ---- 测试临时目录 ----
+.test-tmp-*/
 
 # ---- Python ----
 __pycache__/

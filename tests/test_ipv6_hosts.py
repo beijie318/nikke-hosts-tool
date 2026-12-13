@@ -1,0 +1,491 @@
+# -*- coding: utf-8 -*-
+"""IPv6 / hosts 写入逻辑的单元测试。
+
+不联网、不改系统 hosts：所有 hosts 文件都落在临时目录里。
+运行：
+
+    python -m unittest discover -s tests -v
+"""
+import contextlib
+import importlib.util
+import io
+import ipaddress
+import os
+import shutil
+import struct
+import unittest
+import uuid
+from unittest import mock
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+TOOL_PATH = os.path.join(ROOT, "ping-tool", "nikke_ping_tool.py")
+
+spec = importlib.util.spec_from_file_location("nikke_ping_tool", TOOL_PATH)
+tool = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(tool)
+
+V4 = "43.174.12.42"
+V6 = "240e:353:3002:c600::1"
+V6B = "2600:9000:20ef:fc00:b:7be6:e1c0:93a1"
+DOMAIN = "test.nikke-kr.com"
+
+
+class BaseTest(unittest.TestCase):
+    def setUp(self):
+        # 不用 tempfile.mkdtemp：Windows 上 0o700 的目录在受限令牌下可能不可写
+        self.tmp = os.path.join(ROOT, ".test-tmp-" + uuid.uuid4().hex)
+        os.makedirs(self.tmp)
+        self.hosts = os.path.join(self.tmp, "hosts")
+        self.saved = (tool.HOSTS, tool.HOSTS_BAK_DIR, tool.BASE,
+                      tool.IPV6_SEEDS_FILE, tool.RECOMMENDED, tool.IP_MODE,
+                      dict(tool.SEEDS), dict(tool.V6_SEEDS))
+        tool.HOSTS = self.hosts
+        tool.HOSTS_BAK_DIR = os.path.join(self.tmp, "backup")
+        tool.BASE = self.tmp
+        tool.IPV6_SEEDS_FILE = os.path.join(self.tmp, "ipv6-seeds.txt")
+        tool.RECOMMENDED = os.path.join(self.tmp, "hosts-recommended.txt")
+        tool.IP_MODE = "auto"
+        tool.SEEDS = {}
+        tool.V6_SEEDS = {}
+
+        # 测试里不打程序输出，只留 unittest 的结果
+        self._stdout = io.StringIO()
+        self._redirect = contextlib.redirect_stdout(self._stdout)
+        self._redirect.__enter__()
+        self.addCleanup(self._redirect.__exit__, None, None, None)
+
+        # apply_hosts 会刷 DNS、回读解析；测试里都模拟掉
+        for target, kwargs in (
+            (tool.subprocess, {"run": mock.MagicMock()}),
+            (tool.socket, {"getaddrinfo": mock.MagicMock(return_value=[])}),
+        ):
+            p = mock.patch.multiple(target, **kwargs)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def tearDown(self):
+        (tool.HOSTS, tool.HOSTS_BAK_DIR, tool.BASE,
+         tool.IPV6_SEEDS_FILE, tool.RECOMMENDED, tool.IP_MODE,
+         tool.SEEDS, tool.V6_SEEDS) = self.saved
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def write_hosts(self, text):
+        with open(self.hosts, "w", encoding="utf-8", newline="") as f:
+            f.write(text)
+
+    def read_hosts(self):
+        with open(self.hosts, "r", encoding="utf-8", errors="surrogateescape") as f:
+            return f.read()
+
+    def read_hosts_bytes(self):
+        with open(self.hosts, "rb") as f:
+            return f.read()
+
+
+class IpHelpersTest(unittest.TestCase):
+    def test_norm_and_version(self):
+        self.assertEqual(tool.norm_ip("240E:353:3002:C600:0:0:0:1"), V6)
+        self.assertEqual(tool.norm_ip("[::ffff:43.174.12.42]"), V4)
+        self.assertEqual(tool.ip_version(V6), 6)
+        self.assertEqual(tool.ip_version(V4), 4)
+        self.assertEqual(tool.ip_version("not-an-ip"), 0)
+
+    def test_usable_only_global(self):
+        self.assertTrue(tool.ip_is_usable(V4))
+        self.assertTrue(tool.ip_is_usable(V6))
+        for bad in ("127.0.0.1", "192.0.2.1", "::1", "fe80::1",
+                    "fc00::1", "2001:db8::1", "100.64.0.1"):
+            self.assertFalse(tool.ip_is_usable(bad), bad)
+
+    def test_parse_seed_line(self):
+        self.assertEqual(tool.parse_seed_line(V6 + " " + DOMAIN),
+                         (DOMAIN, V6))
+        self.assertEqual(tool.parse_seed_line(DOMAIN + " = " + V6),
+                         (DOMAIN, V6))
+        self.assertEqual(tool.parse_seed_line("[" + V6 + "] " + DOMAIN),
+                         (DOMAIN, V6))
+        self.assertIsNone(tool.parse_seed_line("# 注释"))
+        self.assertIsNone(tool.parse_seed_line(V4 + " " + DOMAIN))
+
+
+class DnsTest(unittest.TestCase):
+    @staticmethod
+    def qname(name):
+        return b"".join(bytes([len(x)]) + x.encode("ascii")
+                        for x in name.split(".")) + b"\x00"
+
+    def response(self, qid, domain, qtype, answers):
+        header = struct.pack("!HHHHHH", qid, 0x8180, 1, len(answers), 0, 0)
+        question = self.qname(domain) + struct.pack("!HH", qtype, 1)
+        body = b""
+        for rtype, rdata in answers:
+            body += b"\xc0\x0c" + struct.pack("!HHIH", rtype, 1, 60, len(rdata)) + rdata
+        return header + question + body
+
+    def test_parse_aaaa_with_compression(self):
+        domain = "test.nikke-kr.com"
+        data = self.response(0x1234, domain, 28,
+                             [(28, ipaddress.IPv6Address(V6).packed)])
+        self.assertEqual(tool.parse_dns_response(data, 0x1234, 28), [V6])
+
+    def test_parse_a_and_nxdomain(self):
+        domain = "test.nikke-kr.com"
+        data = self.response(7, domain, 1, [(1, ipaddress.IPv4Address("1.2.3.4").packed)])
+        self.assertEqual(tool.parse_dns_response(data, 7, 1), ["1.2.3.4"])
+
+        header = struct.pack("!HHHHHH", 9, 0x8183, 1, 0, 0, 0)  # NXDOMAIN
+        question = self.qname(domain) + struct.pack("!HH", 28, 1)
+        self.assertEqual(tool.parse_dns_response(header + question, 9, 28), [])
+
+    def test_parse_rejects_bad_id_and_truncation(self):
+        domain = "test.nikke-kr.com"
+        data = self.response(11, domain, 28,
+                             [(28, ipaddress.IPv6Address(V6).packed)])
+        self.assertIsNone(tool.parse_dns_response(data, 12, 28))
+        header = struct.pack("!HHHHHH", 13, 0x8380, 1, 1, 0, 0)  # TC
+        question = self.qname(domain) + struct.pack("!HH", 28, 1)
+        self.assertIsNone(tool.parse_dns_response(header + question, 13, 28))
+
+    def test_builtin_servers_are_global_ipv6(self):
+        self.assertTrue(tool.IPV6_DNS_SERVERS)
+        for server in tool.IPV6_DNS_SERVERS:
+            self.assertEqual(tool.ip_version(server), 6, server)
+            self.assertTrue(tool.ip_is_usable(server), server)
+
+    def test_dns_lookup_tries_next_server_and_caches(self):
+        with mock.patch.multiple(
+                tool,
+                IPV6_DNS_SERVERS=("2400:3200::1", "2400:3200:baba::1"),
+                _DNS_CACHE={}, _DNS_DEAD=set(), _DNS_WORKING=None), \
+                mock.patch.object(tool, "ipv6_egress_ok", return_value=True), \
+                mock.patch.object(tool, "dns_query",
+                                  side_effect=[None, [V4]]) as query:
+            self.assertEqual(tool.dns_lookup(DOMAIN, 1), [V4])
+            self.assertEqual(query.call_count, 2)
+            self.assertEqual(tool.dns_lookup(DOMAIN, 1), [V4])
+            self.assertEqual(query.call_count, 2)
+            self.assertEqual(tool._DNS_DEAD, {"2400:3200::1"})
+            self.assertEqual(tool._DNS_WORKING, "2400:3200:baba::1")
+
+    def test_resolve_ips_uses_dns_fallback_per_family(self):
+        def fake_lookup(domain, qtype):
+            return [V4] if qtype == 1 else [V6]
+
+        with mock.patch.object(tool.socket, "getaddrinfo", side_effect=OSError), \
+                mock.patch.object(tool, "dns_lookup", side_effect=fake_lookup):
+            self.assertEqual(tool.resolve_ips(DOMAIN, tool.socket.AF_INET), [V4])
+            self.assertEqual(tool.resolve_ips(DOMAIN, tool.socket.AF_INET6), [V6])
+            self.assertEqual(tool.resolve_ips(DOMAIN), [V4, V6])
+
+
+class CloudFrontDiscoveryTest(unittest.TestCase):
+    def test_discovers_and_sorts_verified_addresses(self):
+        lat = {V6: 120, V6B: 25}
+        with mock.patch.multiple(tool, _CLOUDFRONT_DISCOVERY={}), \
+                mock.patch.object(tool, "ipv6_egress_ok", return_value=True), \
+                mock.patch.object(tool, "resolve_ips", return_value=[V6, V6B]), \
+                mock.patch.object(tool, "tcp_ms",
+                                  side_effect=lambda ip, *a, **k: lat[ip]), \
+                mock.patch.object(tool, "strict_tls_check",
+                                  return_value=("OK", "")):
+            self.assertEqual(tool.discover_cloudfront_v6(DOMAIN, limit=2),
+                             [V6B, V6])
+
+    def test_rejects_bad_cert_and_no_egress(self):
+        with mock.patch.multiple(tool, _CLOUDFRONT_DISCOVERY={}), \
+                mock.patch.object(tool, "ipv6_egress_ok", return_value=True), \
+                mock.patch.object(tool, "resolve_ips", return_value=[V6]), \
+                mock.patch.object(tool, "tcp_ms", return_value=10), \
+                mock.patch.object(tool, "strict_tls_check",
+                                  return_value=("过期", "")):
+            self.assertEqual(tool.discover_cloudfront_v6(DOMAIN), [])
+
+        with mock.patch.multiple(tool, _CLOUDFRONT_DISCOVERY={}), \
+                mock.patch.object(tool, "ipv6_egress_ok", return_value=False):
+            self.assertEqual(tool.discover_cloudfront_v6(DOMAIN), [])
+
+    def test_caches_result(self):
+        with mock.patch.multiple(tool, _CLOUDFRONT_DISCOVERY={}), \
+                mock.patch.object(tool, "ipv6_egress_ok", return_value=True), \
+                mock.patch.object(tool, "resolve_ips",
+                                  return_value=[V6]) as resolver, \
+                mock.patch.object(tool, "tcp_ms", return_value=10), \
+                mock.patch.object(tool, "strict_tls_check",
+                                  return_value=("OK", "")):
+            self.assertEqual(tool.discover_cloudfront_v6(DOMAIN), [V6])
+            self.assertEqual(tool.discover_cloudfront_v6(DOMAIN), [V6])
+            self.assertEqual(resolver.call_count,
+                             len(tool.CLOUDFRONT_V6_DONORS))
+
+
+class HostsParseTest(BaseTest):
+    def test_parse_ipv4_ipv6_and_comment(self):
+        rec = tool.parse_hosts_line("  1.2.3.4\tnikke-jp.com nikke-kr.com  #UHE_\n")
+        self.assertEqual(rec["ip"], "1.2.3.4")
+        self.assertEqual(rec["hosts"], ["nikke-jp.com", "nikke-kr.com"])
+        self.assertEqual(rec["indent"], "  ")
+        self.assertEqual(rec["sep"], "\t")
+        self.assertEqual(rec["comment"], "#UHE_")
+
+        rec6 = tool.parse_hosts_line(V6 + " nikke-jp.com\n")
+        self.assertEqual(rec6["ip"], V6)
+        self.assertIsNone(tool.parse_hosts_line("# " + V4 + " nikke-jp.com"))
+
+    def test_hosts_ips_and_records(self):
+        self.write_hosts("%s nikke-jp.com\n%s nikke-kr.com\n9.9.9.9 other.com\n"
+                         "2001:db8::1 nikke-jp.com\n" % (V4, V6))
+        self.assertEqual(tool.hosts_ips("nikke-jp.com"), [V4])  # 文档地址被过滤
+        self.assertEqual(tool.hosts_ips("nikke-kr.com"), [V6])
+        records = tool.hosts_records()
+        self.assertIn(("nikke-jp.com", V4), records)
+        self.assertIn(("nikke-kr.com", V6), records)
+        self.assertNotIn(("other.com", "9.9.9.9"), records)
+
+    def test_load_default_targets_keeps_both_families(self):
+        self.write_hosts("%s nikke-jp.com\n%s nikke-jp.com\n" % (V4, V6))
+        targets = tool.load_default_targets()
+        got = [(d, ip) for d, ip, src in targets
+               if d == "nikke-jp.com" and src == "hosts"]
+        self.assertEqual(got, [("nikke-jp.com", V4), ("nikke-jp.com", V6)])
+
+    def test_unusable_hosts_record_falls_back_to_builtin(self):
+        self.write_hosts("0.0.0.0 nikke-jp.com\n")
+        targets = tool.load_default_targets()
+        got = [(ip, src) for d, ip, src in targets if d == "nikke-jp.com"]
+        self.assertEqual(got, [("43.174.12.42", "内置")])
+
+    def test_check_defaults_renders_v6(self):
+        targets = [("nikke-jp.com", V4, "hosts"),
+                   ("nikke-jp.com", V6, "hosts")]
+        with mock.patch.object(tool, "tcp_ms", return_value=12), \
+                mock.patch.object(tool, "cert_sans", return_value=["nikke-jp.com"]), \
+                mock.patch.object(tool, "strict_tls_check", return_value=("OK", "")):
+            tool.check_defaults(targets)
+        out = self._stdout.getvalue()
+        self.assertIn("v4 " + V4, out)
+        self.assertIn("v6 " + V6, out)
+
+
+class ConfigTest(BaseTest):
+    def test_save_and_load_mode(self):
+        old = tool.CONFIG_FILE
+        tool.CONFIG_FILE = os.path.join(self.tmp, "config.json")
+        try:
+            with mock.patch.dict(os.environ, {"NIKKE_TOOL_IP_MODE": ""}):
+                self.assertTrue(tool.save_ip_mode("ipv6"))
+                self.assertEqual(tool.IP_MODE, "ipv6")
+                self.assertEqual(tool.load_ip_mode(), "ipv6")
+            with mock.patch.dict(os.environ, {"NIKKE_TOOL_IP_MODE": "both"}):
+                self.assertEqual(tool.load_ip_mode(), "both")
+        finally:
+            tool.CONFIG_FILE = old
+
+
+class MappingTest(BaseTest):
+    def test_parse_mapping_dual_stack(self):
+        path = os.path.join(self.tmp, "map.txt")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("# comment\n")
+            f.write("%s nikke-jp.com\n" % V4)
+            f.write("%s nikke-kr.com\n" % V6)
+            f.write("nikke-en.com %s\n" % V4)
+            f.write("[%s] nikke-kr.com\n" % V6)
+        self.assertEqual(tool.parse_mapping(path), [
+            ("nikke-jp.com", V4),
+            ("nikke-kr.com", V6),
+            ("nikke-en.com", V4),
+            ("nikke-kr.com", V6),
+        ])
+
+    def test_load_v6_seeds_and_skip_bad(self):
+        with open(tool.IPV6_SEEDS_FILE, "w", encoding="utf-8") as f:
+            f.write("# 手填\n")
+            f.write("%s nikke-jp.com\n" % V6)
+            f.write("nikke-kr.com %s\n" % V6)
+            f.write("fe80::1 nikke-jp.com\n")
+            f.write("not-an-ip nikke-jp.com\n")
+        self.assertEqual(tool.load_v6_seeds(), {
+            "nikke-jp.com": [V6],
+            "nikke-kr.com": [V6],
+        })
+
+    def test_load_v6_seeds_includes_builtin_cloudfront(self):
+        seeds = tool.load_v6_seeds(include_builtin=True)
+        cloud = seeds.get("cloud.nikke-kr.com", [])
+        self.assertEqual(len(cloud), 10)
+        for ip in tool.BUILTIN_V6_SEEDS["cloud.nikke-kr.com"]:
+            self.assertIn(tool.norm_ip(ip), cloud)
+            self.assertTrue(tool.ip_is_usable(ip), ip)
+
+    def test_parse_mapping_rejects_junk(self):
+        path = os.path.join(self.tmp, "junk.txt")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("::1 localhost\n")
+            f.write("1.2.3.4 nikke-jp.com 240e::1\n")
+            f.write("fe80::1 nikke-kr.com\n")
+            f.write("nikke-kr.com 1.2.3.4\n")
+        self.assertEqual(tool.parse_mapping(path), [
+            ("nikke-jp.com", "1.2.3.4"),
+            ("nikke-kr.com", "1.2.3.4"),
+        ])
+
+    def test_parse_mapping_trailing_dot(self):
+        path = os.path.join(self.tmp, "dot.txt")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("1.2.3.4 nikke-jp.com.\n")
+        self.assertEqual(tool.parse_mapping(path),
+                         [("nikke-jp.com", "1.2.3.4")])
+
+
+class ApplyHostsTest(BaseTest):
+    def test_replace_v4_and_remove_stale_v6(self):
+        self.write_hosts("127.0.0.1 localhost\r\n"
+                         "1.1.1.1 nikke-jp.com #UHE_\r\n"
+                         "2001:db8::1 nikke-jp.com\r\n"
+                         "9.9.9.9 other.com\r\n")
+        tool.apply_hosts([("nikke-jp.com", V4)])
+        out = self.read_hosts()
+        self.assertIn("%s nikke-jp.com #UHE_" % V4, out)
+        self.assertNotIn("1.1.1.1 nikke-jp.com", out)
+        self.assertNotIn("2001:db8::1", out)          # 旧 AAAA 必须删掉
+        self.assertIn("9.9.9.9 other.com", out)       # 其它域名不碰
+        self.assertTrue(os.listdir(tool.HOSTS_BAK_DIR))
+
+    def test_dual_stack_and_dedupe(self):
+        self.write_hosts("1.1.1.1 nikke-jp.com\n"
+                         "2001:db8::1 nikke-jp.com\n"
+                         "1.1.1.1 nikke-jp.com\n")
+        tool.apply_hosts([("nikke-jp.com", V4), ("nikke-jp.com", V6)])
+        lines = [l for l in self.read_hosts().splitlines()
+                 if "nikke-jp.com" in l]
+        self.assertEqual(len(lines), 2)
+        self.assertTrue(any(l.startswith(V4) for l in lines))
+        self.assertTrue(any(l.startswith(V6) for l in lines))
+
+    def test_shared_line_keeps_other_hosts(self):
+        self.write_hosts("1.1.1.1 nikke-jp.com nikke-kr.com other.com\n")
+        tool.apply_hosts([("nikke-jp.com", "2.2.2.2")])
+        out = self.read_hosts()
+        self.assertIn("1.1.1.1 nikke-kr.com other.com", out)
+        self.assertIn("2.2.2.2 nikke-jp.com #UHE_", out)
+        self.assertNotIn("1.1.1.1 nikke-jp.com ", out)
+
+    def test_idempotent(self):
+        self.write_hosts("1.1.1.1 nikke-jp.com\n")
+        mapping = [("nikke-jp.com", V6)]
+        tool.apply_hosts(mapping)
+        first = self.read_hosts()
+        tool.apply_hosts(mapping)
+        self.assertEqual(first, self.read_hosts())
+        self.assertEqual(first.count("nikke-jp.com"), 1)
+
+    def test_preserves_alignment_and_comment(self):
+        self.write_hosts("  1.1.1.1\tnikke-jp.com\t#UHE_\n")
+        tool.apply_hosts([("nikke-jp.com", V4)])
+        self.assertEqual(self.read_hosts(),
+                         "  %s\tnikke-jp.com #UHE_\n" % V4)
+
+    def test_preserves_bom_and_non_utf8_comment(self):
+        # UTF-8 BOM + 中文注释
+        with open(self.hosts, "wb") as f:
+            f.write(b"\xef\xbb\xbf# \xe4\xb8\xad\xe6\x96\x87\r\n"
+                    b"1.1.1.1 nikke-jp.com\r\n")
+        tool.apply_hosts([("nikke-jp.com", V4)])
+        raw = self.read_hosts_bytes()
+        self.assertTrue(raw.startswith(b"\xef\xbb\xbf"))
+        self.assertIn(b"# \xe4\xb8\xad\xe6\x96\x87", raw)
+        self.assertIn(V4.encode(), raw)
+
+        # GBK / ANSI 注释：无法按 UTF-8 解码的字节也要原样保留
+        with open(self.hosts, "wb") as f:
+            f.write(b"# \xd6\xd0\xce\xc4\r\n1.1.1.1 nikke-jp.com\r\n")
+        tool.apply_hosts([("nikke-jp.com", "2.2.2.2")])
+        raw = self.read_hosts_bytes()
+        self.assertIn(b"# \xd6\xd0\xce\xc4", raw)
+        self.assertIn(b"2.2.2.2 nikke-jp.com", raw)
+
+    def test_rejects_non_global_and_junk_domains(self):
+        self.write_hosts("")
+        tool.apply_hosts([
+            ("nikke-jp.com", "::1"),
+            ("240e::1", "1.2.3.4"),
+            ("nikke-kr.com", "1.2.3.4"),
+        ])
+        out = self.read_hosts()
+        self.assertNotIn("::1", out)
+        self.assertNotIn("240e::1", out)
+        self.assertIn("1.2.3.4 nikke-kr.com", out)
+
+    def test_bracketed_ipv6_line_is_rewritten_bare(self):
+        self.write_hosts("[%s] nikke-jp.com\n" % V6)
+        tool.apply_hosts([("nikke-jp.com", V6)])
+        self.assertEqual(self.read_hosts(), "%s nikke-jp.com\n" % V6)
+
+    def test_atomic_write_leaves_no_tmp_file(self):
+        self.write_hosts("1.1.1.1 nikke-jp.com\n")
+        tool.apply_hosts([("nikke-jp.com", V4)])
+        left = [f for f in os.listdir(self.tmp) if ".tmp-" in f]
+        self.assertEqual(left, [])
+
+
+class SelectionTest(BaseTest):
+    def info(self):
+        return {"role": "测试", "best": V6, "best_v4": V4, "best_v6": V6,
+                "rows": [
+                    {"ip": V4, "family": 4, "ms": 100, "cert": "ok",
+                     "kbps": None, "samples": []},
+                    {"ip": V6, "family": 6, "ms": 20, "cert": "ok",
+                     "kbps": None, "samples": []},
+                ]}
+
+    def test_selected_ips_modes(self):
+        info = self.info()
+        for mode, want in (
+            ("auto", [V6]),
+            ("ipv4", [V4]),
+            ("ipv6", [V6]),
+            ("both", [V4, V6]),
+        ):
+            tool.IP_MODE = mode
+            self.assertEqual(tool.selected_ips(info), want, mode)
+
+    def test_selected_ipv6_falls_back_to_nothing(self):
+        tool.IP_MODE = "ipv6"
+        info = self.info()
+        info["best_v6"] = None
+        self.assertEqual(tool.selected_ips(info), [])
+
+    def test_recommended_roundtrip_both(self):
+        tool.IP_MODE = "both"
+        tool.write_recommended({DOMAIN: self.info()})
+        entries = tool.parse_mapping(tool.RECOMMENDED)
+        self.assertEqual(entries, [(DOMAIN, V4), (DOMAIN, V6)])
+
+    def test_empty_recommendation_keeps_previous_file(self):
+        tool.IP_MODE = "ipv6"
+        with open(tool.RECOMMENDED, "w", encoding="utf-8") as f:
+            f.write("# previous\n1.2.3.4 nikke-jp.com\n")
+        detail = {DOMAIN: {"role": "测试", "best": None, "best_v4": None,
+                           "best_v6": None, "rows": []}}
+        self.assertIsNone(tool.write_recommended(detail))
+        with open(tool.RECOMMENDED, "r", encoding="utf-8") as f:
+            self.assertIn("1.2.3.4 nikke-jp.com", f.read())
+
+    def test_scan_picks_best_family(self):
+        tool.IP_MODE = "auto"
+        tool.SEEDS[DOMAIN] = [V4]
+        tool.V6_SEEDS[DOMAIN] = [V6]
+        lat = {V4: 120, V6: 25}
+        with mock.patch.object(tool, "resolve_ips", return_value=[]), \
+                mock.patch.object(tool, "tcp_ms", side_effect=lambda ip, *a, **k: lat[ip]), \
+                mock.patch.object(tool, "cert_sans", return_value=[DOMAIN]), \
+                mock.patch.object(tool, "strict_tls_check", return_value=("OK", "")), \
+                contextlib.redirect_stdout(io.StringIO()):
+            detail = tool.scan([(DOMAIN, "测试", False)])
+        self.assertEqual(detail[DOMAIN]["best"], V6)
+        self.assertEqual(detail[DOMAIN]["best_v4"], V4)
+        self.assertEqual(detail[DOMAIN]["best_v6"], V6)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -5,23 +5,32 @@ NIKKE 国际服 hosts 辅助工具
 双击「启动.bat」即可运行，不需要命令行知识。
 
 它做的事：
-  1. 给每个游戏域名找一批候选 IP（系统解析 + 内置历史 IP）
+  1. 给每个游戏域名找一批候选 IP（A / AAAA + hosts 现有记录 + 内置历史 IP + 手动种子）
   2. 测延迟（TCP 443 握手，多次取最好值）
   3. 查证书（确认这个 IP 真的是在提供该域名，避免选到别人的 IP）
   4. 对下载域名额外测真实下载速度
   5. 汇总成 hosts 清单，可选择直接写入系统（自动备份 + 自动提权）
+
+IPv4 / IPv6 双栈：
+  - 默认「自动」模式：每个域名在两种地址族里选实测最优的一个，只写一行
+  - 也可强制「仅 IPv4」「仅 IPv6」或「双栈」（同时写 A + AAAA 两行）
+  - 写入时会删掉同一域名下不再推荐的其它地址（含旧 IPv6 行），
+    否则 Windows 会优先走残留的 AAAA，让刚选好的 IPv4 失效
 """
 import ctypes
+import ipaddress
 import json
 import os
 import re
 import shutil
 import socket
 import ssl
+import struct
 import subprocess
 import sys
 import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 if getattr(sys, "frozen", False):
     # 单文件 exe：脚本被解压到临时目录，配置/日志必须落在 exe 旁边
@@ -37,6 +46,46 @@ LATENCY_TIMEOUT = 1.5
 SPEED_BYTES = 2 * 1024 * 1024
 SPEED_SAMPLES = 2
 SPEED_TIME_CAP = 6
+
+# ---- IP 版本 / IPv6 ----
+CONFIG_FILE = os.path.join(BASE, "config.json")
+IPV6_SEEDS_FILE = os.path.join(BASE, "ipv6-seeds.txt")
+
+# 内置公共 IPv6 DNS（仅作备用解析，走 UDP 53）：
+# 本地 DNS 被污染（常见表现是游戏域名返回 127.0.0.1 / 0.0.0.1）或没有 AAAA 时，
+# 用这些服务器再查一次 A / AAAA。国内优先，海外作为补充。
+# 说明：114DNS 目前只有 IPv4；原百度 IPv6 地址 2400:da00::6666 已停用，均未收录。
+IPV6_DNS_SERVERS = (
+    "2400:3200::1",            # AliDNS
+    "2400:3200:baba::1",       # AliDNS
+    "2402:4e00::",             # DNSPod / 腾讯
+    "2402:4e00:1::",           # DNSPod / 腾讯
+    "2606:4700:4700::1111",    # Cloudflare
+    "2606:4700:4700::1001",    # Cloudflare
+    "2001:4860:4860::8888",    # Google
+    "2001:4860:4860::8844",    # Google
+    "2620:fe::fe",             # Quad9
+    "2620:fe::9",              # Quad9
+)
+DNS_TIMEOUT = 1.2
+
+IP_MODES = ("auto", "ipv4", "ipv6", "both")
+IP_MODE_LABELS = {
+    "auto": "自动（每个域名在 IPv4 / IPv6 里选实测最优）",
+    "ipv4": "仅 IPv4",
+    "ipv6": "仅 IPv6",
+    "both": "双栈（同时写 A 和 AAAA 两行）",
+}
+IP_MODE_SHORT = {"auto": "自动", "ipv4": "仅 IPv4", "ipv6": "仅 IPv6", "both": "双栈"}
+IP_MODE = "auto"
+
+# 用来判断本机有没有 IPv6 出口。只做提示，不因为探测失败就丢弃 IPv6 候选：
+# 少数网络只对特定目标放行 IPv6，手动填的地址仍然值得试。
+IPV6_EGRESS_PROBES = (
+    "2400:3200::1",           # AliDNS（国内通常可达）
+    "2606:4700:4700::1111",   # Cloudflare DNS
+    "2001:4860:4860::8888",   # Google DNS
+)
 
 # 域名, 用途, 是否测吞吐
 DOMAINS = [
@@ -74,6 +123,35 @@ SEEDS = {
 for _d, _, _ in DOMAINS:
     SEEDS.setdefault(_d, []).append("43.174.250.69")
 
+# 内置 IPv6 候选：CloudFront 的 IPv6 边缘。
+# 这些地址是 2026-12-13 从 UsbEAm Hosts Editor 的 NIKKE 规则里取出的，
+# 逐个实测过：TCP 443 可连，证书 SAN = *.nikke-kr.com / nikke-kr.com，严格链校验 OK。
+# 它们只对 cloud.nikke-kr.com 这条通过验证（其它 -lobby / -match 的证书不对或已过期），
+# 所以只挂在资源下载域名上。CloudFront 地址会漂移，跑菜单 1/2 会自动复测并重选。
+BUILTIN_V6_SEEDS = {
+    "cloud.nikke-kr.com": [
+        "2600:9000:20ef:e200:b:7be6:e1c0:93a1",
+        "2600:9000:20ef:f200:b:7be6:e1c0:93a1",
+        "2600:9000:20ef:fc00:b:7be6:e1c0:93a1",
+        "2600:9000:20ea:3c00:1b:ef38:3680:21",
+        "2600:9000:20ea:4000:1b:ef38:3680:21",
+        "2600:9000:20ea:8c00:1b:ef38:3680:21",
+        "2600:9000:201d:1200:18:a6f3:c0:21",
+        "2600:9000:201d:2200:18:a6f3:c0:21",
+        "2600:9000:201d:5400:18:a6f3:c0:21",
+        "2600:9000:28ac:2600:1d:4618:5c80:21",
+    ],
+}
+
+# 用仍在 CloudFront 上的 AWS 域名做“探针”：查它们的 AAAA 就能拿到当前
+# CloudFront IPv6 边缘地址，再逐个用目标域名证书验证。这样地址会随 AWS 更新，
+# 不依赖 UsbEAm 里那份可能过期的硬编码列表。证书验证不过的地址不会进入候选。
+CLOUDFRONT_V6_DONORS = (
+    "d1.awsstatic.com",
+    "aws.amazon.com",
+    "docs.aws.amazon.com",
+)
+
 ctx = ssl.create_default_context()
 ctx.check_hostname = False
 ctx.verify_mode = ssl.CERT_NONE
@@ -108,14 +186,528 @@ def is_admin():
         return False
 
 
-# ---------- 网络测量 ----------
+# ---------- IP / 配置 ----------
 
-def system_ips(domain):
+def ip_version(ip):
+    """返回 4 / 6；不是合法 IP 字面量返回 0。"""
     try:
-        return sorted({ai[4][0] for ai in socket.getaddrinfo(domain, 443, socket.AF_INET)})
+        return ipaddress.ip_address(str(ip).strip().strip("[]").split("%", 1)[0]).version
+    except ValueError:
+        return 0
+
+
+def norm_ip(ip):
+    """规范化 IP 字面量：IPv6 压成最短形式，IPv4-mapped 还原成 IPv4。"""
+    a = ipaddress.ip_address(str(ip).strip().strip("[]").split("%", 1)[0])
+    if a.version == 6 and a.ipv4_mapped:
+        return str(a.ipv4_mapped)
+    return str(a)
+
+
+_BAD_NETWORKS = tuple(ipaddress.ip_network(net) for net in (
+    # IPv4：私网 / CGNAT / 回环 / 链路本地 / 文档与保留段
+    "0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8",
+    "169.254.0.0/16", "172.16.0.0/12", "192.0.0.0/24", "192.0.2.0/24",
+    "192.168.0.0/16", "198.18.0.0/15", "198.51.100.0/24",
+    "203.0.113.0/24", "224.0.0.0/4", "240.0.0.0/4",
+    # IPv6：未指定 / 回环 / ULA / 链路本地 / 组播 / 文档段
+    "::/128", "::1/128", "fc00::/7", "fe80::/10", "ff00::/8",
+    "2001:db8::/32",
+))
+
+
+def ip_is_usable(ip):
+    """hosts 里值得写的地址：只接受全局单播。
+
+    先用固定网段拒绝私网 / 回环 / 链路本地 / ULA / 组播 / 文档保留段，
+    最后再用 is_global 兜底。固定列表是为了让 Python 3.8 和 3.13 下行为一致
+    （is_global 的具体定义在版本间有调整）。
+    """
+    try:
+        a = ipaddress.ip_address(str(ip).strip().strip("[]").split("%", 1)[0])
+        if a.version == 6 and a.ipv4_mapped:
+            a = a.ipv4_mapped
+        for net in _BAD_NETWORKS:
+            if a.version == net.version and a in net:
+                return False
+        return bool(a.is_global)
+    except ValueError:
+        return False
+
+
+def ip_label(ip):
+    """给终端显示用：v4 43.174.12.42 / v6 240e:...。"""
+    return "v%d %s" % (ip_version(ip), ip)
+
+
+def ip_col_width(ips, minimum=16):
+    return max([minimum] + [len(ip_label(ip)) for ip in ips])
+
+
+HOSTS_BOM = b"\xef\xbb\xbf"
+HOSTNAME_RE = re.compile(
+    r"^(?=.{1,253}$)[A-Za-z0-9_]"
+    r"(?:[A-Za-z0-9_-]{0,62})"
+    r"(?:\.[A-Za-z0-9_](?:[A-Za-z0-9_-]{0,62}))*\.?$"
+)
+
+
+def norm_domain(name):
+    return (name or "").strip().lower().rstrip(".")
+
+
+def is_valid_domain(name):
+    """保守地校验主机名，避免把映射里多写的 IP / 乱码当成域名写进 hosts。"""
+    domain = norm_domain(name)
+    if not domain or ip_version(domain) != 0:
+        return False
+    return bool(HOSTNAME_RE.match(domain))
+
+
+def read_hosts_file(path):
+    """按原始字节读 hosts，保留 BOM 和无法按 UTF-8 解码的注释字节。
+
+    返回 (文本, 是否有 BOM)。文本用 surrogateescape 解码，写回时能逐字节还原
+    GBK / ANSI 等非 UTF-8 注释，不会像 errors="replace" 那样把整份 hosts 弄坏。
+    """
+    with open(path, "rb") as f:
+        raw = f.read()
+    bom = raw.startswith(HOSTS_BOM)
+    if bom:
+        raw = raw[len(HOSTS_BOM):]
+    return raw.decode("utf-8", "surrogateescape"), bom
+
+
+def write_hosts_file(path, lines, bom=False):
+    """先写同目录临时文件再 os.replace，避免写一半崩溃把 hosts 截断。"""
+    text = "\r\n".join(lines).rstrip("\r\n") + "\r\n"
+    data = text.encode("utf-8", "surrogateescape")
+    if bom:
+        data = HOSTS_BOM + data
+    tmp = path + ".tmp-%d" % os.getpid()
+    try:
+        with open(tmp, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+
+
+def _dns_encode_name(domain):
+    """把域名编码成 DNS QNAME（不压缩）。"""
+    out = b""
+    for label in domain.rstrip(".").split("."):
+        raw = label.encode("ascii")
+        if not 0 < len(raw) < 64:
+            raise ValueError("bad DNS label")
+        out += bytes([len(raw)]) + raw
+    return out + b"\x00"
+
+
+def _dns_read_name(data, offset):
+    """读 DNS 名称，支持压缩指针；返回 (名称, 下一个字段偏移)。"""
+    labels = []
+    jumped = False
+    next_offset = offset
+    hops = 0
+    while True:
+        if offset >= len(data):
+            raise ValueError("DNS name out of range")
+        length = data[offset]
+        if length == 0:
+            offset += 1
+            if not jumped:
+                next_offset = offset
+            break
+        if length & 0xC0 == 0xC0:
+            if offset + 1 >= len(data):
+                raise ValueError("DNS pointer out of range")
+            pointer = ((length & 0x3F) << 8) | data[offset + 1]
+            if not jumped:
+                next_offset = offset + 2
+            jumped = True
+            offset = pointer
+            hops += 1
+            if hops > 32:
+                raise ValueError("DNS compression loop")
+            continue
+        if length & 0xC0:
+            raise ValueError("bad DNS label length")
+        offset += 1
+        if offset + length > len(data):
+            raise ValueError("DNS label out of range")
+        labels.append(data[offset:offset + length].decode("ascii", "replace"))
+        offset += length
+        if not jumped:
+            next_offset = offset
+    return ".".join(labels), next_offset
+
+
+def parse_dns_response(data, query_id, qtype):
+    """解析 DNS 响应，返回全局 A/AAAA 列表；响应无效返回 None。
+
+    rcode=3（NXDOMAIN）视为有效响应，返回空列表。
+    """
+    if len(data) < 12:
+        return None
+    try:
+        rid, flags, qdcount, ancount, _, _ = struct.unpack("!HHHHHH", data[:12])
+    except struct.error:
+        return None
+    if rid != query_id or flags & 0x0200:       # ID 不符或响应被截断
+        return None
+    rcode = flags & 0x000F
+    if rcode not in (0, 3):
+        return None
+
+    offset = 12
+    out = []
+    try:
+        for _ in range(qdcount):
+            _, offset = _dns_read_name(data, offset)
+            offset += 4                         # QTYPE + QCLASS
+        for _ in range(ancount):
+            _, offset = _dns_read_name(data, offset)
+            if offset + 10 > len(data):
+                break
+            rtype, rclass, _, rdlen = struct.unpack(
+                "!HHIH", data[offset:offset + 10])
+            offset += 10
+            if offset + rdlen > len(data):
+                break
+            rdata = data[offset:offset + rdlen]
+            offset += rdlen
+            if rclass != 1:
+                continue
+            if rtype == 1 and qtype == 1 and rdlen == 4:
+                ip = str(ipaddress.IPv4Address(rdata))
+            elif rtype == 28 and qtype == 28 and rdlen == 16:
+                ip = str(ipaddress.IPv6Address(rdata))
+            else:
+                continue
+            if ip_is_usable(ip) and ip not in out:
+                out.append(ip)
+    except (ValueError, struct.error):
+        return None
+    return out
+
+
+def dns_query(server, domain, qtype, timeout=DNS_TIMEOUT):
+    """向指定 IPv6 DNS 服务器发一次 UDP 查询；失败返回 None，成功返回列表。"""
+    try:
+        qname = _dns_encode_name(domain)
+    except (ValueError, UnicodeEncodeError):
+        return None
+    query_id = int.from_bytes(os.urandom(2), "big")
+    packet = (struct.pack("!HHHHHH", query_id, 0x0100, 1, 0, 0, 0)
+              + qname + struct.pack("!HH", qtype, 1))
+    s = None
+    try:
+        s = socket.socket(socket.AF_INET6, socket.SOCK_DGRAM)
+        s.settimeout(timeout)
+        s.connect((server, 53))
+        s.send(packet)
+        data = s.recv(4096)
     except Exception:
+        return None
+    finally:
+        if s:
+            s.close()
+    return parse_dns_response(data, query_id, qtype)
+
+
+_DNS_CACHE = {}
+_DNS_DEAD = set()
+_DNS_WORKING = None
+
+
+def dns_lookup(domain, qtype):
+    """用内置公共 IPv6 DNS 查 A(1) / AAAA(28)，结果按进程缓存。
+
+    只在系统解析拿不到可用地址时调用。没有 IPv6 出口、所有服务器都不通时
+    返回空列表，后续调用直接命中空缓存，不会每个域名都卡一遍。
+    """
+    global _DNS_WORKING
+    domain = norm_domain(domain)
+    key = (domain, qtype)
+    if key in _DNS_CACHE:
+        return list(_DNS_CACHE[key])
+    if not IPV6_DNS_SERVERS or not ipv6_egress_ok():
+        _DNS_CACHE[key] = []
         return []
 
+    servers = []
+    if _DNS_WORKING:
+        servers.append(_DNS_WORKING)
+    for server in IPV6_DNS_SERVERS:
+        if server not in _DNS_DEAD and server not in servers:
+            servers.append(server)
+
+    for server in servers:
+        result = dns_query(server, domain, qtype)
+        if result is None:
+            _DNS_DEAD.add(server)
+            if _DNS_WORKING == server:
+                _DNS_WORKING = None
+            continue
+        _DNS_WORKING = server
+        _DNS_CACHE[key] = list(result)
+        return list(result)
+    _DNS_CACHE[key] = []
+    return []
+
+
+def resolve_ips(domain, family=socket.AF_UNSPEC):
+    """解析域名的全局地址（默认 A + AAAA，去重、按 v4 在前排序）。
+
+    系统解析（含 hosts）优先；某个地址族拿不到可用地址时，再用内置 IPv6 DNS
+    兜底。这样本地 DNS 返回 127.0.0.1 / 0.0.0.1 时仍然能拿到真实 A/AAAA。
+    """
+    domain = norm_domain(domain)
+    out = []
+    try:
+        infos = socket.getaddrinfo(domain, 443, family, socket.SOCK_STREAM)
+    except Exception:
+        infos = []
+    for ai in infos:
+        try:
+            ip = norm_ip(ai[4][0])
+        except ValueError:
+            continue
+        if ip_is_usable(ip) and ip not in out:
+            out.append(ip)
+
+    want4 = family in (socket.AF_UNSPEC, socket.AF_INET)
+    want6 = family in (socket.AF_UNSPEC, socket.AF_INET6)
+    if want4 and not any(ip_version(ip) == 4 for ip in out):
+        for ip in dns_lookup(domain, 1):
+            if ip not in out:
+                out.append(ip)
+    if want6 and not any(ip_version(ip) == 6 for ip in out):
+        for ip in dns_lookup(domain, 28):
+            if ip not in out:
+                out.append(ip)
+    out.sort(key=lambda x: (ip_version(x), x))
+    return out
+
+
+def prefer_ipv4(ips):
+    """解析出的地址里优先试 IPv4，避免本机 IPv6 不通时每个请求都先卡一次。"""
+    return sorted(ips, key=lambda x: (0 if ip_version(x) == 4 else 1, x))
+
+
+_IPV6_EGRESS = None
+
+
+def ipv6_egress_ok():
+    """探测本机 IPv6 出口。只用于提示，不用于丢弃候选地址。"""
+    global _IPV6_EGRESS
+    if _IPV6_EGRESS is not None:
+        return _IPV6_EGRESS
+    for ip in IPV6_EGRESS_PROBES:
+        s = None
+        try:
+            s = socket.create_connection((ip, 443), timeout=1.0)
+            _IPV6_EGRESS = True
+            return True
+        except Exception:
+            pass
+        finally:
+            if s:
+                s.close()
+    _IPV6_EGRESS = False
+    return False
+
+
+def load_ip_mode():
+    """读取写入模式：config.json < 环境变量 NIKKE_TOOL_IP_MODE。"""
+    mode = "auto"
+    try:
+        with open(CONFIG_FILE, "r", encoding="utf-8-sig") as f:
+            cfg = json.load(f)
+        if cfg.get("ip_mode") in IP_MODES:
+            mode = cfg["ip_mode"]
+    except Exception:
+        pass
+    env = os.environ.get("NIKKE_TOOL_IP_MODE", "").strip().lower()
+    if env in IP_MODES:
+        mode = env
+    return mode
+
+
+def save_ip_mode(mode):
+    """保存写入模式到 config.json，成功返回 True。"""
+    global IP_MODE
+    if mode not in IP_MODES:
+        return False
+    IP_MODE = mode
+    cfg = {}
+    try:
+        with open(CONFIG_FILE, "r", encoding="utf-8-sig") as f:
+            cfg = json.load(f)
+        if not isinstance(cfg, dict):
+            cfg = {}
+    except Exception:
+        pass
+    cfg["ip_mode"] = mode
+    try:
+        with open(CONFIG_FILE, "w", encoding="utf-8") as f:
+            json.dump(cfg, f, ensure_ascii=False, indent=2)
+            f.write("\n")
+        return True
+    except Exception:
+        return False
+
+
+def parse_seed_line(line):
+    """解析手工种子行，支持 `IP 域名` / `域名 IP` / `域名 = IP`。"""
+    s = line.split("#", 1)[0].strip()
+    if not s:
+        return None
+    for sep in ("=", ",", "\t"):
+        s = s.replace(sep, " ")
+    parts = s.split()
+    if len(parts) < 2:
+        return None
+    for ip, domain in ((parts[0], parts[1]), (parts[1], parts[0])):
+        ip = ip.strip("[]")
+        if ip_version(ip) == 6:
+            domain = norm_domain(domain)
+            if not is_valid_domain(domain):
+                return None
+            return domain, norm_ip(ip)
+    return None
+
+
+def load_v6_seeds(include_builtin=False):
+    """读取手填的 IPv6 候选；include_builtin=True 时合并内置 CloudFront 地址。
+
+    文件不存在时，include_builtin=False 返回空，True 仍返回内置候选。
+    """
+    seeds = {}
+    if include_builtin:
+        for domain, ips in BUILTIN_V6_SEEDS.items():
+            for ip in ips:
+                if not ip_is_usable(ip):
+                    continue
+                ip = norm_ip(ip)
+                seeds.setdefault(domain, [])
+                if ip not in seeds[domain]:
+                    seeds[domain].append(ip)
+    if not os.path.exists(IPV6_SEEDS_FILE):
+        return seeds
+    try:
+        with open(IPV6_SEEDS_FILE, "r", encoding="utf-8-sig") as f:
+            for line in f:
+                parsed = parse_seed_line(line)
+                if not parsed:
+                    continue
+                domain, ip = parsed
+                if not ip_is_usable(ip):
+                    continue
+                seeds.setdefault(domain, [])
+                if ip not in seeds[domain]:
+                    seeds[domain].append(ip)
+    except Exception:
+        return seeds
+    return seeds
+
+
+def reload_v6_seeds():
+    global V6_SEEDS
+    V6_SEEDS = load_v6_seeds()
+    return V6_SEEDS
+
+
+V6_SEEDS = load_v6_seeds()
+
+
+# ---------- hosts 解析 ----------
+
+def parse_hosts_line(line):
+    """解析一行 hosts，返回 dict 或 None。
+
+    支持 IPv4 / IPv6、每行多个域名、行尾 `#` 注释；注释行返回 None。
+    `sep` 保留 IP 与域名之间的空白，改写单域名行时不会破坏原有对齐。
+    `bracketed` 标记 `[IPv6]` 这种 URL 写法（hosts 不允许方括号，写入时会改回裸地址）。
+    """
+    if not line:
+        return None
+    line = line.rstrip("\r\n")
+    if not line or line.lstrip().startswith("#"):
+        return None
+    body, hash_mark, comment = line.partition("#")
+    m = re.match(r"^(\s*)(\S+)(\s+)(.+?)\s*$", body)
+    if not m:
+        return None
+    raw_token = m.group(2)
+    bracketed = raw_token.startswith("[") and raw_token.endswith("]")
+    raw_ip = raw_token.strip("[]")
+    if ip_version(raw_ip) == 0:
+        return None
+    hostnames = m.group(4).split()
+    if not hostnames:
+        return None
+    return {
+        "indent": m.group(1),
+        "ip": norm_ip(raw_ip),
+        "sep": m.group(3),
+        "hosts": hostnames,
+        "comment": ("#" + comment) if hash_mark else "",
+        "bracketed": bracketed,
+    }
+
+
+def hosts_ips(domain):
+    """hosts 里当前给该域名写的地址（A + AAAA），只保留可用的全局地址。"""
+    out = []
+    if not os.path.exists(HOSTS):
+        return out
+    wanted = norm_domain(domain)
+    try:
+        text, _ = read_hosts_file(HOSTS)
+        for line in text.splitlines():
+            rec = parse_hosts_line(line)
+            if not rec:
+                continue
+            if wanted not in [norm_domain(h) for h in rec["hosts"]]:
+                continue
+            if ip_is_usable(rec["ip"]) and rec["ip"] not in out:
+                out.append(rec["ip"])
+    except Exception:
+        pass
+    return out
+
+
+def hosts_records():
+    """读 hosts 里所有 NIKKE 记录，返回 [(域名, IP)]；忽略不可用地址。"""
+    out = []
+    if not os.path.exists(HOSTS):
+        return out
+    try:
+        text, _ = read_hosts_file(HOSTS)
+        for line in text.splitlines():
+            rec = parse_hosts_line(line)
+            if not rec:
+                continue
+            if not ip_is_usable(rec["ip"]):
+                continue
+            for host in rec["hosts"]:
+                domain = norm_domain(host)
+                if "nikke" in domain:
+                    out.append((domain, rec["ip"]))
+    except Exception:
+        pass
+    return out
+
+
+# ---------- 网络测量 ----------
 
 def tcp_ms(ip, port=443, rounds=LATENCY_ROUNDS, warmup=LATENCY_WARMUP):
     """测 TCP 443 建连耗时，返回最小值（毫秒）。
@@ -252,24 +844,37 @@ def download_kbps(ip, domain, path):
 SPEED_CACHE = os.path.join(BASE, "speed_path.txt")
 
 
+def download_host(host, path):
+    """在 host 解析出的所有地址里找一个能下载的（IPv4 优先），返回 (ip, KB/s)。"""
+    for ip in prefer_ipv4(resolve_ips(host)):
+        kbps = download_once(ip, host, path)
+        if kbps:
+            return ip, kbps
+    return None, None
+
+
 def path_works(path, host="cloud.nikke-kr.com"):
     """用 Range 拿 1KB 验证路径是否还在（200/206 才算有效）。"""
-    s = None
-    try:
-        ip = socket.gethostbyname(host)
-        raw = socket.create_connection((ip, 443), timeout=6)
-        s = ctx.wrap_socket(raw, server_hostname=host)
-        s.settimeout(6)
-        req = ("GET %s HTTP/1.1\r\nHost: %s\r\nRange: bytes=0-1023\r\n"
-               "User-Agent: Mozilla/5.0\r\nConnection: close\r\n\r\n" % (path, host))
-        s.sendall(req.encode())
-        line = s.recv(200).split(b"\r\n")[0].decode("latin1", "replace")
-        return (" 200" in line) or (" 206" in line)
-    except Exception:
-        return False
-    finally:
-        if s:
-            s.close()
+    for ip in prefer_ipv4(resolve_ips(host)):
+        s = None
+        ok = False
+        try:
+            raw = socket.create_connection((ip, 443), timeout=6)
+            s = ctx.wrap_socket(raw, server_hostname=host)
+            s.settimeout(6)
+            req = ("GET %s HTTP/1.1\r\nHost: %s\r\nRange: bytes=0-1023\r\n"
+                   "User-Agent: Mozilla/5.0\r\nConnection: close\r\n\r\n" % (path, host))
+            s.sendall(req.encode())
+            line = s.recv(200).split(b"\r\n")[0].decode("latin1", "replace")
+            ok = (" 200" in line) or (" 206" in line)
+        except Exception:
+            ok = False
+        finally:
+            if s:
+                s.close()
+        if ok:
+            return True
+    return False
 
 
 def read_cache():
@@ -365,11 +970,8 @@ def speed_target_asset():
     if not asset:
         return None
     size, host, path = asset
-    try:
-        ip = socket.gethostbyname(host)
-    except Exception:
-        return None
-    if not download_once(ip, host, path):
+    ip, _ = download_host(host, path)
+    if not ip:
         return None
     return {"host": host, "path": path, "size": size, "kind": "asset"}
 
@@ -405,11 +1007,7 @@ def report_asset_speed():
     if not asset:
         return
     size, host, path = asset
-    try:
-        ip = socket.gethostbyname(host)
-    except Exception:
-        return
-    kbps = download_once(ip, host, path)
+    ip, kbps = download_host(host, path)
     if kbps:
         show_target_info("asset", host, size, kbps)
     else:
@@ -515,10 +1113,7 @@ def pick_speed_target():
     # ---- 先自动找 cloud 路径（能拿到就用，拿不到不影响）----
     cloud_path = find_catalog_path()
     if cloud_path and is_big_file(cloud_path):
-        try:
-            k = download_once(socket.gethostbyname("cloud.nikke-kr.com"), "cloud.nikke-kr.com", cloud_path)
-        except Exception:
-            k = None
+        _, k = download_host("cloud.nikke-kr.com", cloud_path)
         if k:
             print("  测速路径: cloud.nikke-kr.com  [%s]" % cloud_path[:60])
             print("            实测 %d KB/s —— 会用它给 cloud 这条的候选 IP 排速度" % k)
@@ -533,10 +1128,7 @@ def pick_speed_target():
     asset = find_asset_url()
     if asset:
         size, host, path = asset
-        try:
-            k = download_once(socket.gethostbyname(host), host, path)
-        except Exception:
-            k = None
+        _, k = download_host(host, path)
         if k:
             print()
             print("  参考信息: 游戏资源实际走 [%s]" % host)
@@ -568,21 +1160,65 @@ def pick_speed_target():
         m = re.search(r"cloud\.nikke-kr\.com(/[^\s\"']+)|^(/[^\s\"']+)$", raw)
         if m:
             p = m.group(1) or m.group(2)
-            try:
-                k = download_once(socket.gethostbyname("cloud.nikke-kr.com"), "cloud.nikke-kr.com", p)
-                if k:
-                    print("  有效！实测 %d KB/s，已用于测速。" % k)
-                    write_cache(p)
-                    result["cloud"] = {"host": "cloud.nikke-kr.com", "path": p, "kind": "cloud"}
-                    return result
-                print("  ! 路径能访问但没有数据返回（可能是很小的文件）")
-            except Exception as e:
-                print("  ! 测试失败：%s" % e)
+            _, k = download_host("cloud.nikke-kr.com", p)
+            if k:
+                print("  有效！实测 %d KB/s，已用于测速。" % k)
+                write_cache(p)
+                result["cloud"] = {"host": "cloud.nikke-kr.com", "path": p, "kind": "cloud"}
+                return result
+            print("  ! 路径能访问但没有数据返回（可能是很小的文件，或地址都连不上）")
         else:
             print("  ! 没认出格式 —— 需要以 / 开头的路径，或含 cloud.nikke-kr.com 的完整 URL")
         print("  → 继续检测，cloud 按延迟排")
     print("  → 继续检测...")
     return result
+
+
+_CLOUDFRONT_DISCOVERY = {}
+CLOUDFRONT_DISCOVERY_TTL = 300
+
+
+def discover_cloudfront_v6(target_domain, limit=4):
+    """动态发现 CloudFront 当前的 IPv6 边缘地址。
+
+    做法：查 CLOUDFRONT_V6_DONORS 这些仍在 CloudFront 上的 AWS 域名的 AAAA，
+    得到当前边缘 IP；再逐个用 target_domain 做严格 TLS 校验（链 + 域名 + 有效期），
+    通过的按 TCP 443 延迟排序取前 limit 个。没有 IPv6 出口或全部失败返回 []。
+    结果缓存 5 分钟，避免菜单 1 连跑两次时重复发现。
+    """
+    target_domain = norm_domain(target_domain)
+    key = (target_domain, limit)
+    now = time.time()
+    cached = _CLOUDFRONT_DISCOVERY.get(key)
+    if cached and now - cached[0] < CLOUDFRONT_DISCOVERY_TTL:
+        return list(cached[1])
+    if not ipv6_egress_ok():
+        return []
+
+    candidates = []
+    for donor in CLOUDFRONT_V6_DONORS:
+        for ip in resolve_ips(donor, socket.AF_INET6)[:3]:
+            if ip not in candidates:
+                candidates.append(ip)
+
+    def check(ip):
+        ms = tcp_ms(ip, rounds=1, warmup=0)
+        if ms is None:
+            return None
+        chain, _ = strict_tls_check(ip, target_domain)
+        if chain != "OK":
+            return None
+        return ms, ip
+
+    good = []
+    with ThreadPoolExecutor(max_workers=8) as ex:
+        for item in ex.map(check, candidates):
+            if item:
+                good.append(item)
+    good.sort(key=lambda item: (item[0], item[1]))
+    result = [ip for _, ip in good[:limit]]
+    _CLOUDFRONT_DISCOVERY[key] = (now, result)
+    return list(result)
 
 
 # ---------- 检测流程 ----------
@@ -595,6 +1231,12 @@ def scan(domains, do_speed=False, targets=None):
       - 其它域名（主域名/网关/cos-dev）按延迟 + 证书选，
         因为资源的实际 CDN 由游戏自己解析，改 hosts 只能影响「连哪台边缘节点」，
         延迟才是可靠依据。
+
+    候选地址同时包含 A 和 AAAA：
+      - 系统解析
+      - hosts 里现有记录（方便复测手动写进去的 IPv6）
+      - 内置 IPv4 历史种子
+      - ipv6-seeds.txt 里手填的 IPv6 种子
     """
     if targets is None:
         targets = {"cloud": None, "asset_info": None}
@@ -609,14 +1251,43 @@ def scan(domains, do_speed=False, targets=None):
             if not chan:
                 print("      （没有 cloud 大文件路径，按延迟 + 证书选）")
 
-        cands = list(dict.fromkeys(system_ips(domain) + SEEDS.get(domain, [])))
+        dns4 = resolve_ips(domain, socket.AF_INET)
+        dns6 = resolve_ips(domain, socket.AF_INET6)
+        dns_all = set(dns4 + dns6)
+        dynamic_v6 = []
+        if domain.lower() == "cloud.nikke-kr.com":
+            dynamic_v6 = discover_cloudfront_v6(domain)
+            if dynamic_v6:
+                print("      动态发现 %d 条 CloudFront IPv6（已过证书校验）"
+                      % len(dynamic_v6))
+            else:
+                dynamic_v6 = [norm_ip(x) for x in
+                              BUILTIN_V6_SEEDS.get(domain, [])
+                              if ip_is_usable(x)]
+                if dynamic_v6:
+                    print("      动态发现失败，改用内置 %d 条 CloudFront IPv6"
+                          % len(dynamic_v6))
+        raw_cands = (dns4 + dns6 + hosts_ips(domain)
+                     + SEEDS.get(domain, []) + V6_SEEDS.get(domain, [])
+                     + dynamic_v6)
+        cands = []
+        for ip in raw_cands:
+            if not ip_is_usable(ip):
+                continue
+            ip = norm_ip(ip)
+            if ip not in cands:
+                cands.append(ip)
+        cands.sort(key=lambda x: (ip_version(x), x))
+        width = ip_col_width(cands)
+
         rows = []
         for ip in cands:
             ms = tcp_ms(ip)
-            marker = " ← 当前 DNS" if ip in system_ips(domain) else ""
+            marker = " ← 当前 DNS" if ip in dns_all else ""
             if ms is None:
-                print("      %-16s 连接失败%s" % (ip, marker))
-                rows.append({"ip": ip, "ms": None, "cert": "fail", "kbps": None})
+                print("      %-*s 连接失败%s" % (width, ip_label(ip), marker))
+                rows.append({"ip": ip, "family": ip_version(ip), "ms": None,
+                             "cert": "fail", "kbps": None, "samples": []})
                 continue
             names = cert_sans(ip, domain)
             ok = cert_covers(names, domain)
@@ -633,7 +1304,8 @@ def scan(domains, do_speed=False, targets=None):
                     cert_txt, cert_state = chain, "invalid"
                     cert_note = ("  ← %s" % note) if note else ""
                     ok = False
-            line = "      %-16s %4dms  证书%s%s%s" % (ip, ms, cert_txt, cert_note, marker)
+            line = "      %-*s %4dms  证书%s%s%s" % (width, ip_label(ip), ms,
+                                                    cert_txt, cert_note, marker)
             kbps = None
             kbps_samples = []
             if chan and ok:
@@ -643,54 +1315,119 @@ def scan(domains, do_speed=False, targets=None):
                     if len(kbps_samples) > 1:
                         line += " (采样 %s)" % "/".join(str(x) for x in kbps_samples)
             print(line)
-            rows.append({"ip": ip, "ms": ms, "cert": cert_state,
+            rows.append({"ip": ip, "family": ip_version(ip), "ms": ms, "cert": cert_state,
                          "kbps": kbps, "samples": kbps_samples})
+
         # 选：证书对得上优先，其次有吞吐看吞吐，否则看延迟
         good = [r for r in rows if r["cert"] == "ok" and r["ms"] is not None]
         if do_speed and any(r["kbps"] for r in good):
             good.sort(key=lambda r: (-(r["kbps"] or 0), r["ms"]))
         else:
             good.sort(key=lambda r: r["ms"])
-        if good:
-            best = good[0]
-            detail[domain] = {"role": role, "best": best["ip"], "rows": rows}
-            print("      → 选中 %s" % best["ip"])
+        best_v4 = next((r["ip"] for r in good if r["family"] == 4), None)
+        best_v6 = next((r["ip"] for r in good if r["family"] == 6), None)
+        info = {"role": role, "best": good[0]["ip"] if good else None,
+                "best_v4": best_v4, "best_v6": best_v6, "rows": rows}
+        detail[domain] = info
+        chosen = selected_ips(info)
+        if chosen:
+            print("      → 选中 %s" % " + ".join(ip_label(x) for x in chosen))
+            if IP_MODE == "auto" and best_v4 and best_v6:
+                print("        （v4 / v6 都有可用节点，按实测结果选了其中一个；"
+                      "想同时写两行用菜单 9）")
+        elif good:
+            print("      → 当前模式（%s）下没有可用地址；已找到：%s"
+                  % (IP_MODE_LABELS.get(IP_MODE, IP_MODE),
+                     " / ".join(ip_label(r["ip"]) for r in good[:2])))
         else:
-            detail[domain] = {"role": role, "best": None, "rows": rows}
             print("      → 没有可用 IP（证书全不符或连不上）")
     return detail
 
 
+def selected_ips(info):
+    """按当前写入模式，从检测结果里挑出要写进 hosts 的地址。"""
+    mode = IP_MODE
+    if mode == "ipv4":
+        ips = [info.get("best_v4")]
+    elif mode == "ipv6":
+        ips = [info.get("best_v6")]
+    elif mode == "both":
+        ips = [info.get("best_v4"), info.get("best_v6")]
+    else:
+        ips = [info.get("best")]
+    out = []
+    for ip in ips:
+        if ip and ip not in out:
+            out.append(ip)
+    return out
+
+
 def show_summary(detail):
     title("结果汇总")
-    print("%-28s %-12s %-16s %s" % ("域名", "用途", "推荐 IP", "延迟/速度"))
+    print("  IPv4/IPv6 写入模式: %s" % IP_MODE_LABELS.get(IP_MODE, IP_MODE))
+    print()
+    print("%-28s %-12s %s" % ("域名", "用途", "推荐 IP / 延迟 / 速度"))
     hr()
     for domain, info in detail.items():
-        b = info["best"]
-        if not b:
-            print("%-28s %-12s %-16s %s" % (domain, info["role"], "无", "-"))
+        ips = selected_ips(info)
+        if not ips:
+            row_ok = [r for r in info["rows"] if r["cert"] == "ok"]
+            why = "无可用" if not row_ok else "当前模式跳过"
+            print("%-28s %-12s %s" % (domain, info["role"], why))
             continue
-        row = next((r for r in info["rows"] if r["ip"] == b), {})
-        extra = "%dms" % row["ms"] if row.get("ms") else "-"
-        if row.get("kbps"):
-            extra += " / %dKB/s" % row["kbps"]
-        print("%-28s %-12s %-16s %s" % (domain, info["role"], b, extra))
+        parts = []
+        for ip in ips:
+            row = next((r for r in info["rows"] if r["ip"] == ip), {})
+            s = ip_label(ip)
+            if row.get("ms") is not None:
+                s += " %dms" % row["ms"]
+            if row.get("kbps"):
+                s += " / %dKB/s" % row["kbps"]
+            parts.append(s)
+        print("%-28s %-12s %s" % (domain, info["role"], "；".join(parts)))
+
+
+def recommended_entries(detail):
+    """按当前模式展开成 [(域名, IP)]，双栈模式一个域名两条。"""
+    entries = []
+    for domain, info in detail.items():
+        for ip in selected_ips(info):
+            entries.append((domain, ip))
+    return entries
 
 
 def write_recommended(detail):
-    n = sum(1 for v in detail.values() if v["best"])
+    entries = recommended_entries(detail)
+    skipped = [d for d, info in detail.items() if not selected_ips(info)]
+    if not entries:
+        title("推荐 hosts 清单")
+        print("本次没有可写入的地址（模式：%s）。"
+              % IP_MODE_LABELS.get(IP_MODE, IP_MODE))
+        print("已保留上次的推荐文件，没有覆盖它。")
+        if skipped:
+            print("没有可用地址的域名（%d 个）：%s"
+                  % (len(skipped), ", ".join(skipped)))
+        return None
+
+    n_domains = len({d for d, _ in entries})
     lines = ["# NIKKE hosts 推荐配置  (生成于 %s)" % time.strftime("%Y-%m-%d %H:%M:%S"),
              "# 由 ping-tool 自动生成；写入时只改动本文件列出的域名",
-             "# 本次共 %d 个域名（没列出的域名不会被改动）" % n, ""]
-    for domain, info in detail.items():
-        b = info["best"]
-        if b:
-            lines.append("%-16s %s" % (b, domain))
+             "# IP 版本模式: %s" % IP_MODE_LABELS.get(IP_MODE, IP_MODE),
+             "# 双栈模式下同一域名会有一行 IPv4、一行 IPv6；Windows 通常优先走 IPv6",
+             "# 本次共 %d 个域名 / %d 条地址（没列出的域名不会被改动）"
+             % (n_domains, len(entries)), ""]
+    width = max([16] + [len(ip) for _, ip in entries])
+    for domain, ip in entries:
+        lines.append("%-*s %s" % (width, ip, domain))
     text = "\n".join(lines) + "\n"
     with open(RECOMMENDED, "w", encoding="utf-8") as f:
         f.write(text)
     title("推荐 hosts 清单")
     print(text)
+    if skipped:
+        print("注意: %d 个域名在「%s」下没有可用地址，已跳过（保留原记录）："
+              % (len(skipped), IP_MODE_LABELS.get(IP_MODE, IP_MODE)))
+        print("  " + ", ".join(skipped))
     print("已保存到: %s" % RECOMMENDED)
     return RECOMMENDED
 
@@ -698,20 +1435,49 @@ def write_recommended(detail):
 # ---------- 写入 hosts ----------
 
 def parse_mapping(path):
-    out = {}
+    """读映射文件，返回 [(域名, IP)]；支持 IPv4 / IPv6 和同一域名多行。
+
+    标准格式是 hosts 写法 `IP 域名`；也接受 `域名 IP`、`域名1 域名2 IP`、
+    行尾 `#` 注释。双栈模式下同一域名会出现两行。
+    只接受全局单播地址和合法主机名，脏数据会被跳过并打印提示。
+    """
+    out = []
     with open(path, "r", encoding="utf-8-sig") as f:
         for line in f:
-            line = line.strip()
-            if not line or line.startswith("#"):
+            s = line.split("#", 1)[0].strip()
+            if not s:
                 continue
-            m = re.match(r"^(\d{1,3}(?:\.\d{1,3}){3})\s+(\S+)$", line)
-            if m:
-                out[m.group(2).lower()] = m.group(1)
+            parts = s.split()
+            if len(parts) < 2:
+                continue
+            if ip_version(parts[0]):
+                ip_token, domains = parts[0], parts[1:]
+            elif ip_version(parts[-1]):
+                ip_token, domains = parts[-1], parts[:-1]
+            else:
+                continue
+            if not ip_is_usable(ip_token):
+                print("  ! 忽略映射里的非全局地址: %s" % s[:80])
+                continue
+            ip = norm_ip(ip_token)
+            for domain in domains:
+                if not is_valid_domain(domain):
+                    print("  ! 忽略映射里的无效域名: %s" % domain[:80])
+                    continue
+                out.append((norm_domain(domain), ip))
     return out
 
 
 def apply_hosts(mapping):
-    """在管理员实例里执行：备份 -> 替换/追加 -> 刷 DNS。结果同时写入 apply-log.txt。"""
+    """在管理员实例里执行：备份 -> 按映射替换/清理/追加 -> 刷 DNS。
+
+    mapping 是 [(域名, IP)]，同一域名可以有多条（双栈模式）。
+    对映射里出现的每个域名：
+      - 保留地址在目标集合里的行（必要时改写 IP，保留行尾注释）
+      - 删除地址不在目标集合里的行，包括另一地址族的旧行
+    否则会出现「旧的 AAAA 还留着，Windows 优先走它，新写的 A 白改」。
+    映射里没有的域名一律不碰。
+    """
     msgs = []
 
     def emit(s=""):
@@ -726,51 +1492,144 @@ def apply_hosts(mapping):
         except Exception:
             pass
 
+    desired = {}
+    for domain, ip in mapping:
+        domain = norm_domain(domain)
+        if not is_valid_domain(domain):
+            emit("  跳过无效域名: %s" % (domain or "(空)"))
+            continue
+        if ip is None or ip_version(ip) == 0:
+            emit("  跳过无效地址: %s -> %s" % (domain, ip))
+            continue
+        ip = norm_ip(ip)
+        if not ip_is_usable(ip):
+            emit("  跳过非全局地址: %s -> %s" % (domain, ip))
+            continue
+        desired.setdefault(domain, [])
+        if ip not in desired[domain]:
+            desired[domain].append(ip)
+    if not desired:
+        emit("映射为空，未做任何修改")
+        flush_log()
+        return
+
     if not os.path.exists(HOSTS):
         emit("找不到 hosts 文件")
         flush_log()
         return
     os.makedirs(HOSTS_BAK_DIR, exist_ok=True)
-    bak = os.path.join(HOSTS_BAK_DIR, "hosts-" + time.strftime("%Y%m%d-%H%M%S") + ".bak")
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    stamp += "-%06d" % (time.time_ns() // 1000 % 1000000)
+    bak = os.path.join(HOSTS_BAK_DIR, "hosts-" + stamp + ".bak")
     shutil.copy2(HOSTS, bak)
     emit("已备份: %s" % bak)
 
-    with open(HOSTS, "r", encoding="utf-8", errors="replace") as f:
-        lines = f.read().splitlines()
+    text, bom = read_hosts_file(HOSTS)
+    lines = text.splitlines()
 
-    changed, added = [], []
-    for domain, ip in mapping.items():
-        pat = re.compile(r"^(\s*)(\d{1,3}(?:\.\d{1,3}){3})(\s+)(" + re.escape(domain) +
-                         r")(\s*(?:#.*)?)$", re.I)
-        hit = False
-        for i, line in enumerate(lines):
-            m = pat.match(line)
-            if m:
-                hit = True
-                if m.group(2) != ip:
-                    lines[i] = m.group(1) + ip + m.group(3) + m.group(4) + m.group(5)
-                    changed.append((domain, m.group(2), ip))
-                break
-        if not hit:
-            lines.append("%s %s #UHE_" % (ip, domain))
-            added.append((domain, ip))
+    out_lines = []
+    satisfied = set()
+    changed, added, dropped, normalized = [], [], [], []
 
-    if not changed and not added:
+    for line in lines:
+        rec = parse_hosts_line(line)
+        if not rec:
+            out_lines.append(line)
+            continue
+        hostnames = rec["hosts"]
+        if not any(norm_domain(h) in desired for h in hostnames):
+            out_lines.append(line)
+            continue
+
+        # 单域名行：直接替换 IP，保留缩进、分隔符和行尾注释
+        if len(hostnames) == 1:
+            domain = norm_domain(hostnames[0])
+            old = rec["ip"]
+            if old in desired[domain] and (domain, old) not in satisfied:
+                satisfied.add((domain, old))
+                if rec["bracketed"]:
+                    # [IPv6] 是 URL 写法，hosts 里必须是裸地址
+                    normalized.append((domain, old))
+                    out_lines.append("%s%s%s%s%s" % (
+                        rec["indent"], old, rec["sep"], hostnames[0],
+                        (" " + rec["comment"]) if rec["comment"] else ""))
+                else:
+                    out_lines.append(line)
+                continue
+            new_ip = next((x for x in desired[domain]
+                           if (domain, x) not in satisfied), None)
+            if new_ip is None:
+                dropped.append((domain, old))       # 重复行 / 不再需要
+                continue
+            satisfied.add((domain, new_ip))
+            if new_ip != old:
+                changed.append((domain, old, new_ip))
+            out_lines.append("%s%s%s%s%s" % (
+                rec["indent"], new_ip, rec["sep"], hostnames[0],
+                (" " + rec["comment"]) if rec["comment"] else ""))
+            continue
+
+        # 多域名行：只摘掉需要改写的域名，其它域名保持原样
+        keep = []
+        for host in hostnames:
+            domain = norm_domain(host)
+            if domain not in desired:
+                keep.append(host)
+                continue
+            old = rec["ip"]
+            if old in desired[domain] and (domain, old) not in satisfied:
+                satisfied.add((domain, old))
+                keep.append(host)
+            else:
+                dropped.append((domain, old))
+        if keep:
+            if rec["bracketed"]:
+                normalized.append((keep[0] if keep else "", rec["ip"]))
+            out_lines.append("%s%s%s%s%s" % (
+                rec["indent"], rec["ip"], rec["sep"], " ".join(keep),
+                (" " + rec["comment"]) if rec["comment"] else ""))
+
+    for domain, ips in desired.items():
+        for ip in ips:
+            if (domain, ip) not in satisfied:
+                out_lines.append("%s %s #UHE_" % (ip, domain))
+                added.append((domain, ip))
+
+    dropped = list(dict.fromkeys(dropped))
+    if not changed and not added and not dropped and not normalized:
         emit("没有需要修改的条目（当前 hosts 已与推荐一致）")
         flush_log()
         return
 
-    with open(HOSTS, "w", encoding="ascii", errors="replace", newline="") as f:
-        f.write("\r\n".join(lines).rstrip("\r\n") + "\r\n")
+    write_hosts_file(HOSTS, out_lines, bom)
 
-    emit("完成：修改 %d 条，新增 %d 条" % (len(changed), len(added)))
-    for d, o, n in changed:
-        emit("  改 %-28s %-16s -> %s" % (d, o, n))
-    for d, n in added:
-        emit("  加 %-28s %s" % (d, n))
+    emit("完成：替换 %d 条，删除 %d 条，新增 %d 条，规范 %d 条"
+         % (len(changed), len(dropped), len(added), len(normalized)))
+    width = ip_col_width([x for t in changed for x in (t[1], t[2])]
+                         + [t[1] for t in dropped] + [t[1] for t in added])
+    for d, old, new in changed:
+        emit("  改 %-28s %-*s -> %s" % (d, width, old, new))
+    for d, old in dropped:
+        emit("  删 %-28s %-*s" % (d, width, old))
+    for d, ip in added:
+        emit("  加 %-28s %-*s" % (d, width, ip))
+    for d, ip in normalized:
+        emit("  规范 %-27s %s（去掉方括号）" % (d, ip))
 
     subprocess.run(["ipconfig", "/flushdns"], capture_output=True)
     emit("已刷新 DNS 缓存")
+    emit("--- 复核（按 hosts 解析）---")
+    for domain, ips in desired.items():
+        try:
+            got = {norm_ip(ai[4][0]) for ai in
+                   socket.getaddrinfo(domain, 443, socket.AF_UNSPEC)
+                   if ip_version(ai[4][0])}
+            missing = [ip for ip in ips if norm_ip(ip) not in got]
+            emit("  %-28s -> %s  %s" % (
+                domain, ", ".join(sorted(got)) or "-",
+                "OK" if not missing else "缺少 " + ", ".join(missing)))
+        except Exception as e:
+            emit("  %-28s 解析失败 %s" % (domain, e))
     flush_log()
 
 
@@ -875,26 +1734,25 @@ def _cert_dates(ip, domain):
 
 
 def load_default_targets():
-    """默认目标清单 = hosts 里现有的记录 + 内置默认（缺的补上）。
+    """默认目标清单 = hosts 里现有的记录（A + AAAA）+ 内置默认（缺的补上）。
     返回 [(域名, IP, 来源)]，来源是 'hosts' 或 '内置'。"""
     in_hosts = {}
-    if os.path.exists(HOSTS):
-        with open(HOSTS, "r", encoding="utf-8", errors="replace") as f:
-            for line in f:
-                s = line.split("#", 1)[0].strip()
-                m = re.match(r"^(\d{1,3}(?:\.\d{1,3}){3})\s+(\S+)$", s)
-                if m and "nikke" in m.group(2).lower():
-                    in_hosts[m.group(2).lower()] = m.group(1)
+    for domain, ip in hosts_records():
+        in_hosts.setdefault(domain, [])
+        if ip not in in_hosts[domain]:
+            in_hosts[domain].append(ip)
 
     targets = []
     for domain, ip in DEFAULT_TARGETS:
         if domain in in_hosts:
-            targets.append((domain, in_hosts.pop(domain), "hosts"))
+            for host_ip in in_hosts.pop(domain):
+                targets.append((domain, host_ip, "hosts"))
         else:
             targets.append((domain, ip, "内置"))
     # hosts 里还有内置清单没收录的域名，也一并带上
-    for domain, ip in in_hosts.items():
-        targets.append((domain, ip, "hosts"))
+    for domain, ips in in_hosts.items():
+        for ip in ips:
+            targets.append((domain, ip, "hosts"))
     return targets
 
 
@@ -907,15 +1765,17 @@ def check_defaults(targets, speed_path=None):
     title("按默认地址检测（hosts 现有记录 + 内置默认，不读日志）")
     if n_builtin:
         print("其中 %d 条用的是内置默认地址（hosts 里没有）" % n_builtin)
-    print("%-28s %-16s %6s %7s %7s %12s"
-          % ("域名", "IP", "来源", "延迟", "证书", "下载速度"))
+    width = ip_col_width([ip for _, ip, _ in targets])
+    print("%-28s %-*s %6s %7s %7s %12s"
+          % ("域名", width, "IP", "来源", "延迟", "证书", "下载速度"))
     hr()
     rows = []
     n_ok = n_bad = n_dead = n_timeout = 0
     for domain, ip, src in targets:
         ms = tcp_ms(ip)
         if ms is None:
-            print("%-28s %-16s %6s %7s %7s %12s" % (domain, ip, src, "不通", "-", "-"))
+            print("%-28s %-*s %6s %7s %7s %12s"
+                  % (domain, width, ip_label(ip), src, "不通", "-", "-"))
             rows.append((domain, ip, src, None, "不通", None))
             n_dead += 1
             continue
@@ -939,8 +1799,9 @@ def check_defaults(targets, speed_path=None):
                        or "myqcloud.com" in domain or "gamenative" in domain)
         if is_download and cert_txt == "OK" and speed_path:
             kbps = download_once(ip, domain, speed_path)
-        print("%-28s %-16s %6s %5dms %7s %12s%s"
-              % (domain, ip, src, ms, cert_txt, ("%d KB/s" % kbps) if kbps else "-", cert_note))
+        print("%-28s %-*s %6s %7s %7s %12s%s"
+              % (domain, width, ip_label(ip), src, "%dms" % ms, cert_txt,
+                 ("%d KB/s" % kbps) if kbps else "-", cert_note))
         rows.append((domain, ip, src, ms, cert_txt, kbps))
         if cert_txt == "OK":
             n_ok += 1
@@ -965,10 +1826,11 @@ def check_defaults(targets, speed_path=None):
     try:
         with open(report, "w", encoding="utf-8") as f:
             f.write("# 默认地址体检  %s\n" % time.strftime("%Y-%m-%d %H:%M:%S"))
+            f.write("# 写入模式: %s\n" % IP_MODE_LABELS.get(IP_MODE, IP_MODE))
             f.write("# 域名, IP, 来源, 延迟, 证书, 下载速度\n")
             for domain, ip, src, ms, cert, kbps in rows:
                 f.write("%s, %s, %s, %s, %s, %s\n" % (
-                    domain, ip, src, ("%dms" % ms) if ms else "不通", cert,
+                    domain, ip, src, ("%dms" % ms) if ms is not None else "不通", cert,
                     ("%dKB/s" % kbps) if kbps else "-"))
         print("报告已写入: %s" % report)
     except Exception:
@@ -1020,9 +1882,18 @@ def show_current_hosts():
     if not rows:
         print("还没有任何 NIKKE 记录")
         return
-    for l in rows:
-        print("  " + l.rstrip())
-    print("\n共 %d 条" % len(rows))
+    n4 = n6 = active = 0
+    for line in rows:
+        rec = parse_hosts_line(line)
+        if rec:
+            active += 1
+            if ip_version(rec["ip"]) == 4:
+                n4 += 1
+            elif ip_version(rec["ip"]) == 6:
+                n6 += 1
+        print("  " + line.rstrip())
+    print("\n共 %d 行（生效 %d 行：IPv4 %d 条 / IPv6 %d 条）"
+          % (len(rows), active, n4, n6))
 
 
 def restore_backup():
@@ -1079,23 +1950,193 @@ def do_restore(payload):
         pass
 
 
+# ---------- IPv6 / IP 版本 ----------
+
+def choose_ip_mode():
+    title("选择 IP 版本写入模式")
+    print("  1) 自动    每个域名在 IPv4 / IPv6 里选实测最优的一个（默认）")
+    print("  2) 仅 IPv4")
+    print("  3) 仅 IPv6")
+    print("  4) 双栈    同时写 A 和 AAAA 两行，两个地址都保留")
+    print()
+    print("  提示：A 和 AAAA 同时存在时 Windows 通常优先走 IPv6。")
+    print("        如果你的 IPv6 实际上更慢，选 1 或 2。")
+    sel = ask("\n请选择 [1]: ", "1").strip() or "1"
+    idx = int(sel) if sel.isdigit() else 0
+    if not 1 <= idx <= len(IP_MODES):
+        print("没有这个选项")
+        return
+    mode = IP_MODES[idx - 1]
+    if save_ip_mode(mode):
+        print("\n已保存: %s" % IP_MODE_LABELS[mode])
+        print("配置文件: %s" % CONFIG_FILE)
+    else:
+        print("\n保存失败（程序目录不可写？），本次运行使用: %s"
+              % IP_MODE_LABELS[mode])
+    if mode in ("ipv6", "both"):
+        if ipv6_egress_ok():
+            print("IPv6 出口探测: 可用")
+        else:
+            print("! IPv6 出口探测失败（网络/防火墙原因），IPv6 候选大概率连不上。")
+            print("  自动模式会跳过连不上的 IPv6，不影响 IPv4 结果。")
+
+
+def add_v6_candidate():
+    title("添加 IPv6 候选")
+    print("  只支持下面这些游戏域名：")
+    for i, (domain, role, _) in enumerate(DOMAINS, 1):
+        print("  %2d) %-28s %s" % (i, domain, role))
+    sel = ask("\n域名编号（0 取消）: ").strip()
+    if not sel.isdigit() or not 1 <= int(sel) <= len(DOMAINS):
+        print("已取消")
+        return
+    domain = DOMAINS[int(sel) - 1][0]
+    print()
+    print("  要填的是这台机器能连到、且为该域名提供服务的全局 IPv6 地址。")
+    print("  不支持 fe80:: 链路本地 / fc00:: 内网 / ::1 回环。")
+    raw = ask("IPv6 地址（可带方括号）: ").strip()
+    raw = raw.strip("[]")
+    if ip_version(raw) != 6:
+        print("不是合法的 IPv6 地址")
+        return
+    ip = norm_ip(raw)
+    if not ip_is_usable(ip):
+        print("这个地址不是全局单播（回环/链路本地/内网/保留段），不写入。")
+        return
+
+    builtin = [norm_ip(x) for x in BUILTIN_V6_SEEDS.get(domain, [])]
+    if ip in V6_SEEDS.get(domain, []) or ip in builtin:
+        print("这个候选已经在内置列表/文件里了，直接测试。")
+    else:
+        try:
+            with open(IPV6_SEEDS_FILE, "a", encoding="utf-8") as f:
+                f.write("%s %s\n" % (ip, domain))
+        except Exception as e:
+            print("写入失败: %s" % e)
+            return
+        reload_v6_seeds()
+        print("已追加到: %s" % IPV6_SEEDS_FILE)
+
+    print("\n测试 %s ..." % ip_label(ip))
+    ms = tcp_ms(ip)
+    if ms is None:
+        print("  TCP 443 连不上（本机 IPv6 不通 / 地址失效 / 对端没开）")
+        return
+    print("  延迟: %dms" % ms)
+    names = cert_sans(ip, domain)
+    if names is None:
+        print("  证书: 超时")
+    elif not cert_covers(names, domain):
+        print("  证书: 不符（SAN 示例: %s）" % ", ".join(names[:3]))
+    else:
+        chain, note = strict_tls_check(ip, domain)
+        print("  证书: %s%s" % (chain, (" ← %s" % note) if note else ""))
+        if chain == "OK":
+            print("  这条地址可用，下次跑菜单 1 / 2 / 3 会自动带上它。")
+        else:
+            print("  游戏会拒绝这个地址，建议换一个。")
+
+
+def show_v6_seeds():
+    title("IPv6 候选")
+    print("手填文件: %s" % IPV6_SEEDS_FILE)
+    print("动态发现: cloud.nikke-kr.com 每次检测自动查 AWS CloudFront 域名的 AAAA")
+    print("内置兜底: cloud.nikke-kr.com 的 %d 条 CloudFront IPv6 边缘"
+          % len(BUILTIN_V6_SEEDS.get("cloud.nikke-kr.com", [])))
+    if not V6_SEEDS:
+        print("\n还没有手填的 IPv6 候选。")
+    else:
+        print("\n手填候选：")
+        width = ip_col_width([ip for ips in V6_SEEDS.values() for ip in ips])
+        for domain, ips in V6_SEEDS.items():
+            for ip in ips:
+                print("  %-*s %s" % (width, ip_label(ip), domain))
+    print("\n内置兜底地址（动态发现失败时使用）：")
+    width = ip_col_width(BUILTIN_V6_SEEDS.get("cloud.nikke-kr.com", []))
+    for ip in BUILTIN_V6_SEEDS.get("cloud.nikke-kr.com", []):
+        print("  %-*s cloud.nikke-kr.com" % (width, ip_label(ip)))
+    print()
+    print("程序每次检测还会自动查 AAAA，hosts 里已有的 IPv6 记录也会作为候选。")
+    print("内置/动态 CloudFront 地址只对 cloud.nikke-kr.com 验证通过，其它域名仍需手填。")
+    print("手填格式（每行一条，域名在前在后都行）：")
+    print("  240e:xxxx::1            nikke-jp.com")
+    print("  nikke-jp.com            240e:xxxx::1")
+
+
+def test_ipv6_dns():
+    title("内置 IPv6 DNS 测试")
+    print("  用内置 IPv6 DNS 查 dns.alidns.com 的 AAAA（它本身有 AAAA，方便验证）")
+    if not ipv6_egress_ok():
+        print("  本机 IPv6 出口探测失败，已跳过（不影响 IPv4 检测）。")
+        return
+    print()
+    for server in IPV6_DNS_SERVERS:
+        t0 = time.perf_counter()
+        ips = dns_query(server, "dns.alidns.com", 28)
+        ms = int((time.perf_counter() - t0) * 1000)
+        if ips is None:
+            print("  %-30s 不通/超时" % server)
+        elif ips:
+            print("  %-30s OK %4dms  %s" % (server, ms, ", ".join(ips[:2])))
+        else:
+            print("  %-30s 响应 %4dms（无 AAAA）" % (server, ms))
+    print()
+    print("  说明: 这些服务器只在系统解析拿不到可用地址时做兜底，")
+    print("        不会凭空生成游戏域名的 AAAA。")
+
+
+def ipv6_menu():
+    while True:
+        title("IP 版本 / IPv6")
+        print("  当前写入模式: %s" % IP_MODE_LABELS.get(IP_MODE, IP_MODE))
+        print("  配置文件: %s" % CONFIG_FILE)
+        print("  候选文件: %s" % IPV6_SEEDS_FILE)
+        print("  内置 IPv6 DNS: %d 个（AliDNS / DNSPod / Cloudflare / Google / Quad9）"
+              % len(IPV6_DNS_SERVERS))
+        print()
+        print("  自动模式会同时测 IPv4 / IPv6，每个域名只写实测最优的一行；")
+        print("  双栈模式同时写 A + AAAA，Windows 一般优先走 IPv6。")
+        print()
+        print("  1) 切换写入模式")
+        print("  2) 添加 IPv6 候选（写入 ipv6-seeds.txt）")
+        print("  3) 查看 IPv6 候选")
+        print("  4) 测试内置 IPv6 DNS")
+        print("  0) 返回")
+        sel = ask("\n请选择 [0]: ", "0").strip() or "0"
+        if sel == "0":
+            return
+        if sel == "1":
+            choose_ip_mode()
+        elif sel == "2":
+            add_v6_candidate()
+        elif sel == "3":
+            show_v6_seeds()
+        elif sel == "4":
+            test_ipv6_dns()
+        else:
+            print("没有这个选项。")
+
+
 # ---------- 入口 ----------
 
 
 def handle_choice(choice):
+    if choice in ("1", "2", "3"):
+        # 允许在程序运行期间手工编辑 ipv6-seeds.txt
+        reload_v6_seeds()
     if choice == "1":
         target = pick_speed_target()
         detail = scan(DOMAINS, do_speed=True, targets=target)
         show_summary(detail)
-        write_recommended(detail)
-        if ask("\n现在写入 hosts 吗？(y/N): ").lower() == "y":
-            do_apply(RECOMMENDED)
+        path = write_recommended(detail)
+        if path and ask("\n现在写入 hosts 吗？(y/N): ").lower() == "y":
+            do_apply(path)
     elif choice == "2":
         detail = scan(DOMAINS, do_speed=False)
         show_summary(detail)
-        write_recommended(detail)
-        if ask("\n现在写入 hosts 吗？(y/N): ").lower() == "y":
-            do_apply(RECOMMENDED)
+        path = write_recommended(detail)
+        if path and ask("\n现在写入 hosts 吗？(y/N): ").lower() == "y":
+            do_apply(path)
     elif choice == "3":
         print("\n可选域名：")
         for i, (d, role, sp) in enumerate(DOMAINS, 1):
@@ -1112,9 +2153,9 @@ def handle_choice(choice):
         target = pick_speed_target() if any(c[2] for c in chosen) else None
         detail = scan(chosen, do_speed=bool(target and target.get("cloud")), targets=target)
         show_summary(detail)
-        write_recommended(detail)
-        if ask("\n现在写入 hosts 吗？(y/N): ").lower() == "y":
-            do_apply(RECOMMENDED)
+        path = write_recommended(detail)
+        if path and ask("\n现在写入 hosts 吗？(y/N): ").lower() == "y":
+            do_apply(path)
     elif choice == "4":
         if not os.path.exists(RECOMMENDED):
             print("还没有生成过推荐配置，先跑一次 1 或 2。")
@@ -1140,15 +2181,21 @@ def handle_choice(choice):
             else:
                 print("\n  没有可用的资源路径，下载域名只测延迟（不影响其它结论）")
         check_defaults(targets, speed_path)
+    elif choice == "9":
+        ipv6_menu()
     else:
         print("没有这个选项。")
 
 
 def main():
+    global IP_MODE, V6_SEEDS
     try:
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     except Exception:
         pass
+
+    IP_MODE = load_ip_mode()
+    reload_v6_seeds()
 
     # 提权后的子进程分支
     if "--apply" in sys.argv:
@@ -1163,6 +2210,7 @@ def main():
     print("=" * 64)
     print(" NIKKE 国际服 hosts 辅助工具")
     print(" 测延迟 / 验证书 / 测下载速度 → 生成并写入 hosts")
+    print(" IP 版本: %s" % IP_MODE_SHORT.get(IP_MODE, IP_MODE))
     print("=" * 64)
     if getattr(sys, "frozen", False):
         print(" 运行方式: 打包 exe（内置运行环境，无需安装 Python）")
@@ -1180,8 +2228,9 @@ def main():
   5) 查看当前 hosts 里的 NIKKE 记录
   6) 从备份恢复 hosts
   7) 按默认地址检测（hosts 现有 + 内置默认，不依赖日志）
+  9) IP 版本 / IPv6 设置（当前：%s）
   0) 退出
-""")
+""" % IP_MODE_SHORT.get(IP_MODE, IP_MODE))
         choice = ask("请选择: ").strip()
         if choice == "0":
             print("再见")
