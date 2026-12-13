@@ -250,7 +250,8 @@ class SpeedPathTest(unittest.TestCase):
                 mock.patch.object(tool, "game_install_dir", return_value=None), \
                 mock.patch.object(tool, "scan_logs_for_all", return_value=[]), \
                 mock.patch.object(tool, "path_works", return_value=True), \
-                mock.patch.object(tool, "write_cache", return_value=True):
+                mock.patch.object(tool, "write_cache", return_value=True), \
+                contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(tool.find_catalog_path(),
                              tool.DEFAULT_CLOUD_PATHS[0])
 
