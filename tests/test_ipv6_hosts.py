@@ -283,6 +283,17 @@ class SpeedPathTest(unittest.TestCase):
             self.assertEqual(tool.find_catalog_path(),
                              tool.DEFAULT_CLOUD_PATHS[0])
 
+    def test_stale_builtin_cache_is_replaced(self):
+        with mock.patch.object(tool, "read_cache",
+                               return_value=tool.DEFAULT_CLOUD_PATHS[-1]), \
+                mock.patch.object(tool, "game_install_dir", return_value=None), \
+                mock.patch.object(tool, "scan_logs_for_all", return_value=[]), \
+                mock.patch.object(tool, "path_works", return_value=True), \
+                mock.patch.object(tool, "write_cache", return_value=True), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(tool.find_catalog_path(),
+                             tool.CURRENT_CLOUD_PATHS[0])
+
     def test_pick_speed_target_never_prompts(self):
         with mock.patch.object(tool, "find_catalog_path", return_value=None), \
                 mock.patch.object(tool, "find_asset_url", return_value=None), \
@@ -294,12 +305,21 @@ class SpeedPathTest(unittest.TestCase):
 
     def test_historical_speed_path_is_reference_only(self):
         with mock.patch.object(tool, "find_catalog_path",
-                               return_value=tool.DEFAULT_CLOUD_PATHS[0]), \
+                               return_value=tool.DEFAULT_CLOUD_PATHS[-1]), \
                 mock.patch.object(tool, "find_asset_url", return_value=None), \
                 mock.patch.object(tool, "download_host", return_value=(V4, 100)), \
                 contextlib.redirect_stdout(io.StringIO()):
             result = tool.pick_speed_target()
         self.assertFalse(result["cloud"]["reliable"])
+
+    def test_current_speed_path_is_used(self):
+        with mock.patch.object(tool, "find_catalog_path",
+                               return_value=tool.CURRENT_CLOUD_PATHS[0]), \
+                mock.patch.object(tool, "find_asset_url", return_value=None), \
+                mock.patch.object(tool, "download_host", return_value=(V4, 100)), \
+                contextlib.redirect_stdout(io.StringIO()):
+            result = tool.pick_speed_target()
+        self.assertTrue(result["cloud"]["reliable"])
 
 
 class HostsParseTest(BaseTest):

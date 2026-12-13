@@ -201,9 +201,10 @@ IPv6 DNS）。本地 DNS 会返回 `240e:` 段的国内节点，那些节点对�
 - 延迟 / 证书按 IP、域名缓存，多个域名共用同一批边缘时不重复测
 - DNS 和 IPv6 动态发现按 4 路并发预取
 
-> 测速地址优先用日志/缓存里的当前 `catalog.ndb`。如果都没有，才会用内置的
-> **历史版本路径** `/prdenv/153-.../catalog.ndb`；它只用于显示这个 CDN 边缘的吞吐，
-> **不代表当前更新包的实际下载速度，也不参与最终排序**。菜单 9 → 5 可以手动填当前路径。
+> 测速地址优先用日志/缓存里的当前 `catalog.ndb`。没有时使用内置的 **154.8.6
+> StaticData.pack**（来自 EpinelPS 的 `gameconfig.json`，2026-12 当前版本）；
+> 它验证通过后会参与最终排序。再失效才退回 153 历史 `catalog.ndb`，那个只显示、不参与排序。
+> 菜单 9 → 5 也可以手动填当前路径。
 
 所以地址虽然多了，检测时间不会线性膨胀。
 
@@ -360,7 +361,7 @@ powershell -ExecutionPolicy Bypass -File build.ps1
 
 工作流在 `.github/workflows/build.yml`，用 Windows runner：
 
-- **push / PR**：先跑 46 个单元测试，再打包 exe + zip
+- **push / PR**：先跑 48 个单元测试，再打包 exe + zip
 - **手动**：仓库 Actions → `build` → `Run workflow`
 - **打 tag**：任意 tag（`0.3.0` 或 `v0.3.0` 都行）都会额外创建 GitHub Release，
   自动附上 exe、zip 和 `SHA256SUMS.txt`

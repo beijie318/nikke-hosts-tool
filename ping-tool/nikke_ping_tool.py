@@ -941,9 +941,13 @@ def download_kbps(ip, domain, path):
 
 SPEED_CACHE = os.path.join(BASE, "speed_path.txt")
 
-# 内置的 cloud 资源路径（历史上可用的 catalog.ndb）。游戏更新后可能失效，
-# 使用前会 path_works() 验证；失效就自动跳过测速，不再让用户输入。
-DEFAULT_CLOUD_PATHS = (
+# EpinelPS 的 gameconfig.json（2026-12，游戏 154.8.6）给出了当前
+# StaticData.pack 地址；它比 153 的 catalog 更接近当前版本，作为首选测速目标。
+# 游戏更新后路径失效会自动跳过，再退回下面的 153 历史路径。
+CURRENT_CLOUD_PATHS = (
+    "/prdenv/154-c1495893d5/staticdata/data/qa-261203-12b/588579/mpk/StaticData.pack",
+)
+DEFAULT_CLOUD_PATHS = CURRENT_CLOUD_PATHS + (
     "/prdenv/153-b264a06854/StandaloneWindows64/pck/core/153.6.p12/catalog.ndb",
 )
 
@@ -1126,11 +1130,16 @@ def find_catalog_path():
     """
     cached = read_cache()
     if cached:
-        if path_works(cached) and is_big_file(cached):
+        stale_builtin = (cached in DEFAULT_CLOUD_PATHS
+                         and cached not in CURRENT_CLOUD_PATHS)
+        if not stale_builtin and path_works(cached) and is_big_file(cached):
             print("  使用已缓存的资源路径（验证通过）：%s" % cached[:70])
             return cached
-        # 缓存里是小文件或已失效，继续往下找
-        print("  缓存的资源路径已失效或不适合测速（游戏可能更新了版本），继续找...")
+        if stale_builtin:
+            print("  缓存是旧内置路径，改查当前内置路径...")
+        else:
+            # 缓存里是小文件或已失效，继续往下找
+            print("  缓存的资源路径已失效或不适合测速（游戏可能更新了版本），继续找...")
 
     install = game_install_dir()
     extra = []
@@ -1159,7 +1168,8 @@ def find_catalog_path():
     for p in DEFAULT_CLOUD_PATHS:
         if path_works(p) and is_big_file(p):
             write_cache(p)
-            print("  使用内置历史路径（可能不是当前版本，仅作边缘吞吐参考）：%s" % p[:70])
+            kind = "当前版本" if p in CURRENT_CLOUD_PATHS else "历史"
+            print("  使用内置%s路径（验证通过）：%s" % (kind, p[:70]))
             return p
     if fallback:
         print("  从日志找到 cloud 路径（版本号文件，仅证明服务可用，不用于测速）：%s"
@@ -1170,7 +1180,7 @@ def find_catalog_path():
 def is_big_file(path):
     """判断路径看起来是不是一个能用来测速的大文件。"""
     low = path.lower()
-    for ext in (".ndb", ".bundle", ".pak", ".assetbundle", ".zip", ".bin", ".dat", ".pck"):
+    for ext in (".ndb", ".bundle", ".pak", ".pack", ".assetbundle", ".zip", ".bin", ".dat", ".pck"):
         if ext in low:
             return True
     # txt / json / xml 这类多半是清单或版本号，别用
@@ -1231,16 +1241,16 @@ def pick_speed_target():
     if cloud_path and is_big_file(cloud_path):
         _, k = download_host("cloud.nikke-kr.com", cloud_path)
         if k:
-            historical = cloud_path in DEFAULT_CLOUD_PATHS
+            is_current = cloud_path in CURRENT_CLOUD_PATHS
             print("  测速路径: cloud.nikke-kr.com  [%s]" % cloud_path[:60])
-            if historical:
+            if is_current:
+                print("            实测 %d KB/s —— 当前版本 StaticData.pack，用它给 cloud 候选排速度" % k)
+            else:
                 print("            实测 %d KB/s —— 仅作 CDN 边缘吞吐参考，不参与最终排序" % k)
                 print("            注意: 这是内置历史路径，不是当前游戏版本；")
                 print("            不代表本次更新包的实际速度；最终按延迟 + 证书选。")
-            else:
-                print("            实测 %d KB/s —— 会用它给 cloud 这条的候选 IP 排速度" % k)
             result["cloud"] = {"host": "cloud.nikke-kr.com", "path": cloud_path,
-                               "kind": "cloud", "reliable": not historical}
+                               "kind": "cloud", "reliable": is_current}
     elif cloud_path:
         # 只有版本号 txt：证明 cloud 存活，但无测速价值
         pass
