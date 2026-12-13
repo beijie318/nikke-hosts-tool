@@ -30,6 +30,8 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.parse
+import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
 if getattr(sys, "frozen", False):
@@ -940,6 +942,11 @@ def download_kbps(ip, domain, path):
 
 
 SPEED_CACHE = os.path.join(BASE, "speed_path.txt")
+SPEED_META = os.path.join(BASE, "speed_path_meta.json")
+EPINELPS_GAMECONFIG_URLS = (
+    "https://raw.githubusercontent.com/EpinelPS/EpinelPS/main/EpinelPS/gameconfig.json",
+)
+SPEED_META_TTL = 12 * 3600
 
 # EpinelPS 的 gameconfig.json（2026-12，游戏 154.8.6）给出了当前
 # StaticData.pack 地址；它比 153 的 catalog 更接近当前版本，作为首选测速目标。
@@ -1005,6 +1012,50 @@ def write_cache(path):
         return True
     except Exception:
         return False
+
+
+def read_speed_meta():
+    try:
+        with open(SPEED_META, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else None
+    except Exception:
+        return None
+
+
+def write_speed_meta(path, version, source):
+    try:
+        with open(SPEED_META, "w", encoding="utf-8") as f:
+            json.dump({"path": path, "version": version, "source": source,
+                       "time": time.time()}, f, ensure_ascii=False)
+        return True
+    except Exception:
+        return False
+
+
+def fetch_latest_cloud_path(timeout=6):
+    """从 EpinelPS 的 gameconfig.json 取当前 StaticData.pack 地址。
+
+    EpinelPS 会跟随官方版本更新；这里只读它的配置，不依赖本地游戏日志。
+    返回 (path, version) 或 (None, None)。
+    """
+    for url in EPINELPS_GAMECONFIG_URLS:
+        try:
+            req = urllib.request.Request(
+                url, headers={"User-Agent": "nikke-hosts-tool/0.4.6"})
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            static_url = (data.get("StaticDataMpk") or {}).get("Url") or ""
+            parsed = urllib.parse.urlparse(static_url)
+            if parsed.scheme != "https" or parsed.hostname != "cloud.nikke-kr.com":
+                continue
+            path = parsed.path
+            if not is_big_file(path):
+                continue
+            return path, str(data.get("TargetVersion") or "")
+        except Exception:
+            continue
+    return None, None
 
 
 def game_install_dir():
@@ -1129,14 +1180,43 @@ def find_catalog_path():
     内置路径也会先用 path_works() 验证，游戏更新后失效就返回 None。
     """
     cached = read_cache()
+    meta = read_speed_meta()
+    latest_tried = False
+
+    def use_latest():
+        nonlocal latest_tried
+        if latest_tried:
+            return None
+        latest_tried = True
+        latest, version = fetch_latest_cloud_path()
+        if latest and path_works(latest) and is_big_file(latest):
+            write_cache(latest)
+            write_speed_meta(latest, version, "epinelps")
+            print("  已从 EpinelPS 获取当前 %s 测速地址：%s"
+                  % (version or "最新版", latest[:70]))
+            return latest
+        return None
+
     if cached:
         stale_builtin = (cached in DEFAULT_CLOUD_PATHS
                          and cached not in CURRENT_CLOUD_PATHS)
         if not stale_builtin and path_works(cached) and is_big_file(cached):
+            # 内置当前路径或旧的在线缓存：超过 TTL 就尝试刷新；失败仍用缓存
+            need_refresh = False
+            if cached in CURRENT_CLOUD_PATHS:
+                need_refresh = (not meta or meta.get("path") != cached
+                                or time.time() - float(meta.get("time", 0)) > SPEED_META_TTL)
+            elif (meta and meta.get("path") == cached
+                  and time.time() - float(meta.get("time", 0)) > SPEED_META_TTL):
+                need_refresh = True
+            if need_refresh:
+                fresh = use_latest()
+                if fresh:
+                    return fresh
             print("  使用已缓存的资源路径（验证通过）：%s" % cached[:70])
             return cached
         if stale_builtin:
-            print("  缓存是旧内置路径，改查当前内置路径...")
+            print("  缓存是旧内置路径，改查当前路径...")
         else:
             # 缓存里是小文件或已失效，继续往下找
             print("  缓存的资源路径已失效或不适合测速（游戏可能更新了版本），继续找...")
@@ -1150,7 +1230,7 @@ def find_catalog_path():
                 extra.append(d)
 
     # 收集所有出现过的 cloud 路径，按「像不像大文件」排序
-    candidates = scan_logs_for_all(r"https://cloud\.nikke-kr\.com(/[^\s'\"]+)", extra)
+    candidates = scan_logs_for_all(r"cloud\.nikke-kr\.com(/[^\s'\"]+)", extra)
     # 大文件优先
     candidates.sort(key=lambda p: (0 if is_big_file(p) else 1, -len(p)))
     fallback = None
@@ -1164,7 +1244,12 @@ def find_catalog_path():
         if fallback is None:
             fallback = p
 
-    # 日志里没有大文件（或只有 txt）时，试内置历史路径
+    # 日志里没有大文件时，自动从 EpinelPS 的当前配置取地址
+    fresh = use_latest()
+    if fresh:
+        return fresh
+
+    # 在线配置拿不到时，试内置当前/历史路径
     for p in DEFAULT_CLOUD_PATHS:
         if path_works(p) and is_big_file(p):
             write_cache(p)
@@ -1241,7 +1326,10 @@ def pick_speed_target():
     if cloud_path and is_big_file(cloud_path):
         _, k = download_host("cloud.nikke-kr.com", cloud_path)
         if k:
-            is_current = cloud_path in CURRENT_CLOUD_PATHS
+            meta = read_speed_meta()
+            is_current = (cloud_path in CURRENT_CLOUD_PATHS
+                          or (meta and meta.get("path") == cloud_path
+                              and meta.get("source") == "epinelps"))
             print("  测速路径: cloud.nikke-kr.com  [%s]" % cloud_path[:60])
             if is_current:
                 print("            实测 %d KB/s —— 当前版本 StaticData.pack，用它给 cloud 候选排速度" % k)

@@ -13,6 +13,7 @@ import ipaddress
 import os
 import shutil
 import struct
+import time
 import unittest
 import uuid
 from unittest import mock
@@ -275,19 +276,39 @@ class EdgeOneDiscoveryTest(unittest.TestCase):
 class SpeedPathTest(unittest.TestCase):
     def test_find_catalog_path_uses_builtin_without_input(self):
         with mock.patch.object(tool, "read_cache", return_value=None), \
+                mock.patch.object(tool, "read_speed_meta", return_value=None), \
                 mock.patch.object(tool, "game_install_dir", return_value=None), \
                 mock.patch.object(tool, "scan_logs_for_all", return_value=[]), \
+                mock.patch.object(tool, "fetch_latest_cloud_path",
+                                  return_value=(None, None)), \
                 mock.patch.object(tool, "path_works", return_value=True), \
                 mock.patch.object(tool, "write_cache", return_value=True), \
                 contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(tool.find_catalog_path(),
                              tool.DEFAULT_CLOUD_PATHS[0])
 
+    def test_find_catalog_path_uses_fetched_latest(self):
+        latest = "/prdenv/160-abc/staticdata/mpk/StaticData.pack"
+        with mock.patch.object(tool, "read_cache", return_value=None), \
+                mock.patch.object(tool, "read_speed_meta", return_value=None), \
+                mock.patch.object(tool, "game_install_dir", return_value=None), \
+                mock.patch.object(tool, "scan_logs_for_all", return_value=[]), \
+                mock.patch.object(tool, "fetch_latest_cloud_path",
+                                  return_value=(latest, "160.0.0")), \
+                mock.patch.object(tool, "path_works", return_value=True), \
+                mock.patch.object(tool, "write_cache", return_value=True), \
+                mock.patch.object(tool, "write_speed_meta", return_value=True), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(tool.find_catalog_path(), latest)
+
     def test_stale_builtin_cache_is_replaced(self):
         with mock.patch.object(tool, "read_cache",
                                return_value=tool.DEFAULT_CLOUD_PATHS[-1]), \
+                mock.patch.object(tool, "read_speed_meta", return_value=None), \
                 mock.patch.object(tool, "game_install_dir", return_value=None), \
                 mock.patch.object(tool, "scan_logs_for_all", return_value=[]), \
+                mock.patch.object(tool, "fetch_latest_cloud_path",
+                                  return_value=(None, None)), \
                 mock.patch.object(tool, "path_works", return_value=True), \
                 mock.patch.object(tool, "write_cache", return_value=True), \
                 contextlib.redirect_stdout(io.StringIO()):
@@ -315,6 +336,17 @@ class SpeedPathTest(unittest.TestCase):
     def test_current_speed_path_is_used(self):
         with mock.patch.object(tool, "find_catalog_path",
                                return_value=tool.CURRENT_CLOUD_PATHS[0]), \
+                mock.patch.object(tool, "find_asset_url", return_value=None), \
+                mock.patch.object(tool, "download_host", return_value=(V4, 100)), \
+                contextlib.redirect_stdout(io.StringIO()):
+            result = tool.pick_speed_target()
+        self.assertTrue(result["cloud"]["reliable"])
+
+    def test_fetched_latest_path_is_used(self):
+        latest = "/prdenv/160-abc/staticdata/mpk/StaticData.pack"
+        meta = {"path": latest, "source": "epinelps", "time": time.time()}
+        with mock.patch.object(tool, "find_catalog_path", return_value=latest), \
+                mock.patch.object(tool, "read_speed_meta", return_value=meta), \
                 mock.patch.object(tool, "find_asset_url", return_value=None), \
                 mock.patch.object(tool, "download_host", return_value=(V4, 100)), \
                 contextlib.redirect_stdout(io.StringIO()):
