@@ -167,24 +167,23 @@ IPv6 DNS）。本地 DNS 会返回 `240e:` 段的国内节点，那些节点对�
 > 用 zip / exe 运行时，`config.json` 和 `ipv6-seeds.txt` 就在程序所在目录，
 > 与 `apply-log.txt`、`hosts-recommended.txt` 同级；源码运行时在 `ping-tool/` 下。
 
-### 内置 IPv6 DNS（备用解析）
+### 内置公共 DNS（IPv4 + IPv6 并行聚合）
 
-程序内置了这些公共 IPv6 DNS，走 UDP 53，**只在本机系统解析某个地址族拿不到可用地址时**
-才查询；查到的地址按进程缓存，不会每个域名都重复问。没有 IPv6 出口时自动跳过，
-不改系统 DNS 设置。
+程序内置了二十多台公共 DNS，走 UDP 53：
 
-| 服务 | IPv6 地址 |
-|---|---|
-| AliDNS | `2400:3200::1`、`2400:3200:baba::1` |
-| DNSPod / 腾讯 | `2402:4e00::`、`2402:4e00:1::` |
-| Cloudflare | `2606:4700:4700::1111`、`2606:4700:4700::1001` |
-| Google | `2001:4860:4860::8888`、`2001:4860:4860::8844` |
-| Quad9 | `2620:fe::fe`、`2620:fe::9` |
+- **国内**：AliDNS、DNSPod / 腾讯、114DNS、百度、CNNIC、Quad101
+- **海外**：Google、Cloudflare、Quad9、OpenDNS、AdGuard、ControlD、
+  DNS.SB、NextDNS、UncensoredDNS
 
-> 114DNS 目前只有 IPv4；百度原来的 IPv6 地址 `2400:da00::6666` 已停用，所以都没收录。
-> 这些是第三方 DNS，查询内容会发到对应服务商；被防火墙拦掉时自动换下一台。
-> 菜单 9 → 4 会逐台测试连通性。DNS 返回的地址仍要过延迟 + 证书校验，
-> 所以就算 DNS 被投毒，也不会直接把错误节点写进 hosts。
+每次解析都会把这些服务器**全部并行查一遍**（IPv6 DNS 需要本机有 IPv6 出口），
+把不同 DNS 视角下的 A / AAAA 合并去重，而不是只问系统 DNS。失败的服务器本进程内
+自动跳过，结果按域名缓存。
+
+为了避免候选太多导致延迟/证书检测太慢，每个地址族只取前 20 个候选
+（系统解析和国内 DNS 的结果在前）。这不影响「所有 DNS 都参与查询」。
+
+菜单 9 → 4 / 6 可以分别测试内置 IPv6 / IPv4 DNS 的连通性。DNS 返回的地址仍要过
+延迟 + 证书校验，所以就算 DNS 被投毒，也不会直接把错误节点写进 hosts。
 
 重要：内置 DNS 本身**不会凭空生成游戏域名的 AAAA**。`cloud.nikke-kr.com` 的 IPv6
 来自 CloudFront 动态发现，其它 `*.nikke-kr.com` 的 IPv6 来自 EdgeOne 动态发现或内置地址；
@@ -343,7 +342,7 @@ powershell -ExecutionPolicy Bypass -File build.ps1
 
 工作流在 `.github/workflows/build.yml`，用 Windows runner：
 
-- **push / PR**：先跑 42 个单元测试，再打包 exe + zip
+- **push / PR**：先跑 43 个单元测试，再打包 exe + zip
 - **手动**：仓库 Actions → `build` → `Run workflow`
 - **打 tag**：任意 tag（`0.3.0` 或 `v0.3.0` 都行）都会额外创建 GitHub Release，
   自动附上 exe、zip 和 `SHA256SUMS.txt`

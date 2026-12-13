@@ -51,23 +51,39 @@ SPEED_TIME_CAP = 6
 CONFIG_FILE = os.path.join(BASE, "config.json")
 IPV6_SEEDS_FILE = os.path.join(BASE, "ipv6-seeds.txt")
 
-# 内置公共 IPv6 DNS（仅作备用解析，走 UDP 53）：
-# 本地 DNS 被污染（常见表现是游戏域名返回 127.0.0.1 / 0.0.0.1）或没有 AAAA 时，
-# 用这些服务器再查一次 A / AAAA。国内优先，海外作为补充。
-# 说明：114DNS 目前只有 IPv4；原百度 IPv6 地址 2400:da00::6666 已停用，均未收录。
-IPV6_DNS_SERVERS = (
-    "2400:3200::1",            # AliDNS
-    "2400:3200:baba::1",       # AliDNS
-    "2402:4e00::",             # DNSPod / 腾讯
-    "2402:4e00:1::",           # DNSPod / 腾讯
-    "2606:4700:4700::1111",    # Cloudflare
-    "2606:4700:4700::1001",    # Cloudflare
-    "2001:4860:4860::8888",    # Google
-    "2001:4860:4860::8844",    # Google
-    "2620:fe::fe",             # Quad9
-    "2620:fe::9",              # Quad9
+# 内置公共 DNS（UDP 53），用于在系统解析被污染 / 缺记录时聚合更多 A、AAAA。
+# 国内优先，海外补足；实际查询会并行进行，失败的服务器会被临时跳过。
+IPV4_DNS_SERVERS = (
+    "223.5.5.5", "223.6.6.6",            # AliDNS
+    "119.29.29.29",                      # DNSPod / 腾讯
+    "114.114.114.114", "114.114.115.115",  # 114DNS
+    "180.76.76.76", "1.2.4.8", "210.2.4.8",  # 百度 / CNNIC
+    "8.8.8.8", "8.8.4.4",                # Google
+    "1.1.1.1", "1.0.0.1",                # Cloudflare
+    "9.9.9.9", "149.112.112.112",        # Quad9
+    "208.67.222.222", "208.67.220.220",  # OpenDNS
+    "94.140.14.14", "94.140.15.15",      # AdGuard
+    "76.76.2.0",                         # ControlD
+    "185.222.222.222",                   # DNS.SB
+    "45.90.28.0",                        # NextDNS anycast
+    "101.101.101.101", "101.102.103.104",  # Quad101
 )
-DNS_TIMEOUT = 1.2
+IPV6_DNS_SERVERS = (
+    "2400:3200::1", "2400:3200:baba::1",      # AliDNS
+    "2402:4e00::", "2402:4e00:1::",           # DNSPod / 腾讯
+    "240c::6666", "240c::6644",               # CFIEC IPv6 DNS
+    "2606:4700:4700::1111", "2606:4700:4700::1001",  # Cloudflare
+    "2001:4860:4860::8888", "2001:4860:4860::8844",  # Google
+    "2620:fe::fe", "2620:fe::9",              # Quad9
+    "2620:119:35::35", "2620:119:53::53",     # OpenDNS
+    "2a10:50c0::ad1:ff", "2a10:50c0::ad2:ff",  # AdGuard
+    "2606:1a40::", "2606:1a40:1::",           # ControlD
+    "2a09::", "2a11::",                       # DNS.SB
+    "2a00:1098:2b::1", "2a00:1098:2c::1",     # UncensoredDNS
+)
+DNS_SERVERS = tuple(dict.fromkeys(IPV4_DNS_SERVERS + IPV6_DNS_SERVERS))
+DNS_TIMEOUT = 1.0
+MAX_RESOLVE_PER_FAMILY = 20
 
 IP_MODES = ("auto", "ipv4", "ipv6", "both")
 IP_MODE_LABELS = {
@@ -428,17 +444,21 @@ def parse_dns_response(data, query_id, qtype):
 
 
 def dns_query(server, domain, qtype, timeout=DNS_TIMEOUT):
-    """向指定 IPv6 DNS 服务器发一次 UDP 查询；失败返回 None，成功返回列表。"""
+    """向指定 DNS 服务器发一次 UDP 查询；失败返回 None，成功返回列表。
+
+    server 可以是 IPv4 或 IPv6 字面量，自动选择地址族。
+    """
     try:
         qname = _dns_encode_name(domain)
     except (ValueError, UnicodeEncodeError):
         return None
+    family = socket.AF_INET6 if ip_version(server) == 6 else socket.AF_INET
     query_id = int.from_bytes(os.urandom(2), "big")
     packet = (struct.pack("!HHHHHH", query_id, 0x0100, 1, 0, 0, 0)
               + qname + struct.pack("!HH", qtype, 1))
     s = None
     try:
-        s = socket.socket(socket.AF_INET6, socket.SOCK_DGRAM)
+        s = socket.socket(family, socket.SOCK_DGRAM)
         s.settimeout(timeout)
         s.connect((server, 53))
         s.send(packet)
@@ -452,16 +472,14 @@ def dns_query(server, domain, qtype, timeout=DNS_TIMEOUT):
 
 
 _DNS_CACHE = {}
+_DNS_ALL_CACHE = {}
 _DNS_DEAD = set()
 _DNS_WORKING = None
+DNS_MAX_WORKERS = 16
 
 
 def dns_lookup(domain, qtype):
-    """用内置公共 IPv6 DNS 查 A(1) / AAAA(28)，结果按进程缓存。
-
-    只在系统解析拿不到可用地址时调用。没有 IPv6 出口、所有服务器都不通时
-    返回空列表，后续调用直接命中空缓存，不会每个域名都卡一遍。
-    """
+    """用内置公共 IPv6 DNS 查 A(1) / AAAA(28)，单服务器兜底（旧接口）。"""
     global _DNS_WORKING
     domain = norm_domain(domain)
     key = (domain, qtype)
@@ -492,11 +510,49 @@ def dns_lookup(domain, qtype):
     return []
 
 
+def dns_lookup_all(domain, qtype):
+    """同时向所有可用的内置 IPv4 / IPv6 DNS 查询，合并去重。
+
+    - IPv4 服务器始终参与；IPv6 服务器需要本机有 IPv6 出口
+    - 并行查询，单台失败只标记这一台，不影响其它服务器
+    - 结果按进程缓存，同一个域名/类型只查一次
+    """
+    domain = norm_domain(domain)
+    key = (domain, qtype)
+    if key in _DNS_ALL_CACHE:
+        return list(_DNS_ALL_CACHE[key])
+
+    servers = list(IPV4_DNS_SERVERS)
+    if ipv6_egress_ok():
+        servers.extend(IPV6_DNS_SERVERS)
+    servers = [s for s in dict.fromkeys(servers) if s not in _DNS_DEAD]
+    if not servers:
+        _DNS_ALL_CACHE[key] = []
+        return []
+
+    out = []
+
+    def query(server):
+        return server, dns_query(server, domain, qtype)
+
+    with ThreadPoolExecutor(max_workers=DNS_MAX_WORKERS) as ex:
+        for server, result in ex.map(query, servers):
+            if result is None:
+                _DNS_DEAD.add(server)
+                continue
+            for ip in result:
+                if ip not in out:
+                    out.append(ip)
+    _DNS_ALL_CACHE[key] = out
+    return list(out)
+
+
 def resolve_ips(domain, family=socket.AF_UNSPEC):
     """解析域名的全局地址（默认 A + AAAA，去重、按 v4 在前排序）。
 
-    系统解析（含 hosts）优先；某个地址族拿不到可用地址时，再用内置 IPv6 DNS
-    兜底。这样本地 DNS 返回 127.0.0.1 / 0.0.0.1 时仍然能拿到真实 A/AAAA。
+    系统解析（含 hosts）先跑，然后把内置的 IPv4 / IPv6 公共 DNS **全部**查一遍，
+    合并所有 A / AAAA。这样能发现不同 DNS 视角下的多个 CDN 边缘，也能绕过
+    本地 DNS 返回 127.0.0.1 / 0.0.0.1 的污染。
     """
     domain = norm_domain(domain)
     out = []
@@ -514,16 +570,19 @@ def resolve_ips(domain, family=socket.AF_UNSPEC):
 
     want4 = family in (socket.AF_UNSPEC, socket.AF_INET)
     want6 = family in (socket.AF_UNSPEC, socket.AF_INET6)
-    if want4 and not any(ip_version(ip) == 4 for ip in out):
-        for ip in dns_lookup(domain, 1):
+    if want4:
+        for ip in dns_lookup_all(domain, 1):
             if ip not in out:
                 out.append(ip)
-    if want6 and not any(ip_version(ip) == 6 for ip in out):
-        for ip in dns_lookup(domain, 28):
+    if want6:
+        for ip in dns_lookup_all(domain, 28):
             if ip not in out:
                 out.append(ip)
-    out.sort(key=lambda x: (ip_version(x), x))
-    return out
+    v4 = [ip for ip in out if ip_version(ip) == 4]
+    v6 = [ip for ip in out if ip_version(ip) == 6]
+    # 所有 DNS 都查了，但候选太多会让延迟/证书检测变得很慢；
+    # 每个地址族只取前 MAX_RESOLVE_PER_FAMILY 个（系统解析/国内 DNS 在前）。
+    return v4[:MAX_RESOLVE_PER_FAMILY] + v6[:MAX_RESOLVE_PER_FAMILY]
 
 
 def prefer_ipv4(ips):
@@ -2216,14 +2275,30 @@ def test_ipv6_dns():
     print("        不会凭空生成游戏域名的 AAAA。")
 
 
+def test_ipv4_dns():
+    title("内置 IPv4 DNS 测试")
+    print("  用内置 IPv4 DNS 查 dns.alidns.com 的 A")
+    print()
+    for server in IPV4_DNS_SERVERS:
+        t0 = time.perf_counter()
+        ips = dns_query(server, "dns.alidns.com", 1)
+        ms = int((time.perf_counter() - t0) * 1000)
+        if ips is None:
+            print("  %-16s 不通/超时" % server)
+        elif ips:
+            print("  %-16s OK %4dms  %s" % (server, ms, ", ".join(ips[:2])))
+        else:
+            print("  %-16s 响应 %4dms（无 A）" % (server, ms))
+
+
 def ipv6_menu():
     while True:
         title("IP 版本 / IPv6")
         print("  当前写入模式: %s" % IP_MODE_LABELS.get(IP_MODE, IP_MODE))
         print("  配置文件: %s" % CONFIG_FILE)
         print("  候选文件: %s" % IPV6_SEEDS_FILE)
-        print("  内置 IPv6 DNS: %d 个（AliDNS / DNSPod / Cloudflare / Google / Quad9）"
-              % len(IPV6_DNS_SERVERS))
+        print("  内置 DNS: IPv4 %d 台 / IPv6 %d 台（查询时全部并行）"
+              % (len(IPV4_DNS_SERVERS), len(IPV6_DNS_SERVERS)))
         print()
         print("  自动模式会同时测 IPv4 / IPv6，每个域名只写实测最优的一行；")
         print("  双栈模式同时写 A + AAAA，Windows 一般优先走 IPv6。")
@@ -2233,6 +2308,7 @@ def ipv6_menu():
         print("  3) 查看 IPv6 候选")
         print("  4) 测试内置 IPv6 DNS")
         print("  5) 设置 cloud 测速路径（可选，一般不用）")
+        print("  6) 测试内置 IPv4 DNS")
         print("  0) 返回")
         sel = ask("\n请选择 [0]: ", "0").strip() or "0"
         if sel == "0":
@@ -2247,6 +2323,8 @@ def ipv6_menu():
             test_ipv6_dns()
         elif sel == "5":
             set_speed_path()
+        elif sel == "6":
+            test_ipv4_dns()
         else:
             print("没有这个选项。")
 

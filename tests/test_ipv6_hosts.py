@@ -172,10 +172,25 @@ class DnsTest(unittest.TestCase):
             return [V4] if qtype == 1 else [V6]
 
         with mock.patch.object(tool.socket, "getaddrinfo", side_effect=OSError), \
-                mock.patch.object(tool, "dns_lookup", side_effect=fake_lookup):
+                mock.patch.object(tool, "dns_lookup_all", side_effect=fake_lookup):
             self.assertEqual(tool.resolve_ips(DOMAIN, tool.socket.AF_INET), [V4])
             self.assertEqual(tool.resolve_ips(DOMAIN, tool.socket.AF_INET6), [V6])
             self.assertEqual(tool.resolve_ips(DOMAIN), [V4, V6])
+
+
+    def test_dns_lookup_all_merges_servers(self):
+        with mock.patch.multiple(
+                tool,
+                IPV4_DNS_SERVERS=("1.1.1.1", "8.8.8.8"),
+                IPV6_DNS_SERVERS=(),
+                _DNS_ALL_CACHE={}, _DNS_DEAD=set()), \
+                mock.patch.object(tool, "ipv6_egress_ok", return_value=False), \
+                mock.patch.object(tool, "dns_query",
+                                  side_effect=lambda server, domain, qtype: [V4]) as query:
+            self.assertEqual(tool.dns_lookup_all(DOMAIN, 1), [V4])
+            self.assertEqual(query.call_count, 2)
+            self.assertEqual(tool.dns_lookup_all(DOMAIN, 1), [V4])
+            self.assertEqual(query.call_count, 2)  # 命中进程缓存
 
 
 class CloudFrontDiscoveryTest(unittest.TestCase):

@@ -73,10 +73,12 @@ NIKKE hosts 辅助工具 —— 使用说明
    写入时会删除同一域名下旧的另一族记录，避免旧 AAAA 抢在 IPv4 前面生效；
    写入前照常备份，菜单 6 可恢复。
 
-   内置了 AliDNS / DNSPod / Cloudflare / Google / Quad9 的 IPv6 DNS。
-   当本地 DNS 被污染（游戏域名返回 127.0.0.1 / 0.0.0.1）或查不到 AAAA 时，
-   程序会用这些 IPv6 DNS 再查一次 A / AAAA。它们只做兜底，不会改系统 DNS，
-   也不会凭空生成游戏域名的 AAAA。菜单 9 -> 4 可以逐台测试是否连得通。
+   内置了二十多台公共 DNS（AliDNS / DNSPod / 114 / 百度 / CNNIC /
+   Google / Cloudflare / Quad9 / OpenDNS / AdGuard / ControlD 等）。
+   程序每次解析都会把 IPv4 + IPv6 DNS 全部并行查一遍，合并去重，
+   每个地址族最多取前 20 个候选，避免检测太慢。失败服务器会自动跳过，
+   不会改系统 DNS，也不会凭空生成游戏域名的 AAAA。
+   菜单 9 -> 4 测试内置 IPv6 DNS，9 -> 6 测试内置 IPv4 DNS。
 
 九、常见问题
    Q: 双击 exe 没反应 / 窗口一闪就退
