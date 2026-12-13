@@ -933,52 +933,79 @@ def cert_covers(names, domain):
     return False
 
 
-def download_once(ip, domain, path, max_bytes=SPEED_BYTES, start=0):
-    """抓 max_bytes 测一次，返回 KB/s；一次收不到也不轻易判死。
-    拥塞链路上单次 recv 可能长时间阻塞，所以收到多少算多少。"""
-    s = None
-    body = 0
-    capped = False
+def _read_http_range(sock, start, length, timeout_cap=SPEED_TIME_CAP):
+    """严格验证 HTTP Range 响应，返回 (实际字节数, 耗时)。"""
+    expected_end = start + length - 1
+    data = b""
+    headers = None
+    body = b""
+    t0 = time.perf_counter()
+    deadline = t0 + timeout_cap
+    while time.perf_counter() < deadline:
+        sock.settimeout(max(0.2, min(2.0, deadline - time.perf_counter())))
+        try:
+            chunk = sock.recv(65536)
+        except socket.timeout:
+            break
+        if not chunk:
+            break
+        if headers is None:
+            data += chunk
+            marker = data.find(b"\r\n\r\n")
+            if marker < 0:
+                if len(data) > 65536:
+                    return 0, time.perf_counter() - t0
+                continue
+            raw_head, body = data[:marker], data[marker + 4:]
+            lines = raw_head.decode("latin1", "replace").split("\r\n")
+            status = lines[0].split()
+            headers = {}
+            for line in lines[1:]:
+                if ":" in line:
+                    key, value = line.split(":", 1)
+                    headers[key.strip().lower()] = value.strip()
+            if len(status) < 2 or status[1] != "206":
+                return 0, time.perf_counter() - t0
+            expected = "bytes %d-%d/" % (start, expected_end)
+            if not headers.get("content-range", "").lower().startswith(expected):
+                return 0, time.perf_counter() - t0
+            try:
+                if int(headers.get("content-length", "-1")) != length:
+                    return 0, time.perf_counter() - t0
+            except ValueError:
+                return 0, time.perf_counter() - t0
+        else:
+            body += chunk
+        if headers is not None and len(body) >= length:
+            break
+    elapsed = max(time.perf_counter() - t0, 0.000001)
+    return (len(body), elapsed) if headers is not None and len(body) == length else (0, elapsed)
+
+
+def _download_range(ip, domain, path, max_bytes=SPEED_BYTES, start=0):
+    """返回实际完整下载字节数和耗时；不完整响应一律失败。"""
+    sock = None
     try:
         raw = socket.create_connection((ip, 443), timeout=6)
-        s = ctx.wrap_socket(raw, server_hostname=domain)
-        s.settimeout(5)
+        sock = ctx.wrap_socket(raw, server_hostname=domain)
         req = ("GET %s HTTP/1.1\r\nHost: %s\r\nRange: bytes=%d-%d\r\n"
                "User-Agent: Mozilla/5.0\r\nAccept: */*\r\nConnection: close\r\n\r\n"
                % (path, domain, start, start + max_bytes - 1))
-        s.sendall(req.encode())
-        buf = b""
-        t0 = time.perf_counter()
-        while body < max_bytes:
-            if time.perf_counter() - t0 > SPEED_TIME_CAP:
-                capped = True
-                break
-            try:
-                chunk = s.recv(65536)
-            except socket.timeout:
-                break
-            if not chunk:
-                break
-            if b"\r\n\r\n" not in buf:
-                buf += chunk
-                if b"\r\n\r\n" in buf:
-                    head, rest = buf.split(b"\r\n\r\n", 1)
-                    line = head.split(b"\r\n")[0].decode("latin1", "replace")
-                    if " 200" not in line and " 206" not in line:
-                        return None
-                    body += len(rest)
-                continue
-            body += len(chunk)
-        dt = time.perf_counter() - t0
-        if body <= 0 or dt <= 0:
-            return None
-        return int(body / dt / 1024)
+        sock.sendall(req.encode("ascii"))
+        return _read_http_range(sock, start, max_bytes)
     except Exception:
-        return None
+        return 0, 0.0
     finally:
-        if s:
-            s.close()
+        if sock:
+            sock.close()
 
+
+def download_once(ip, domain, path, max_bytes=SPEED_BYTES, start=0):
+    """完整 Range 下载的 KB/s；部分响应或服务器忽略 Range 时返回 None。"""
+    received, elapsed = _download_range(ip, domain, path, max_bytes, start)
+    if received != max_bytes or elapsed <= 0:
+        return None
+    return int(received / elapsed / 1024)
 
 def download_kbps(ip, domain, path):
     """多次采样取最好值，避免一次瞬时卡顿把好 IP 判死。
@@ -997,27 +1024,20 @@ def download_kbps(ip, domain, path):
 
 def download_multi(ip, domain, path, threads=SPEED_THREADS,
                    bytes_each=SPEED_THREAD_BYTES):
-    """多连接并发拉取，返回 (聚合KB/s, 成功连接数)。
-
-    每个连接用 Range 拉不同区段，按实际墙钟时间算总吞吐；
-    这样能反映启动器/下载器并发下载时的表现。
-    """
+    """多连接并发测速，只聚合完整 Range 实际收到的字节数。"""
     if not path or threads <= 0:
         return None, 0
     t0 = time.perf_counter()
-
     def one(i):
-        return download_once(ip, domain, path, bytes_each, i * bytes_each)
-
-    results = []
+        return _download_range(ip, domain, path, bytes_each, i * bytes_each)
     with ThreadPoolExecutor(max_workers=threads) as ex:
-        for v in ex.map(one, range(threads)):
-            results.append(v)
+        results = list(ex.map(one, range(threads)))
     elapsed = max(time.perf_counter() - t0, 0.001)
-    ok = sum(1 for v in results if v)
+    received = sum(n for n, _ in results if n == bytes_each)
+    ok = sum(1 for n, _ in results if n == bytes_each)
     if not ok:
         return None, 0
-    return int((bytes_each * ok) / elapsed / 1024), ok
+    return int(received / elapsed / 1024), ok
 
 
 SPEED_CACHE = os.path.join(BASE, "speed_path.txt")
@@ -1074,28 +1094,25 @@ def download_host(host, path):
 
 
 def path_works(path, host="cloud.nikke-kr.com"):
-    """用 Range 拿 1KB 验证路径是否还在（200/206 才算有效）。"""
+    """验证资源路径支持 Range，且返回精确的 1KB 分段。"""
     for ip in prefer_ipv4(resolve_ips(host)):
-        s = None
-        ok = False
+        sock = None
         try:
             raw = socket.create_connection((ip, 443), timeout=6)
-            s = ctx.wrap_socket(raw, server_hostname=host)
-            s.settimeout(6)
+            sock = ctx.wrap_socket(raw, server_hostname=host)
             req = ("GET %s HTTP/1.1\r\nHost: %s\r\nRange: bytes=0-1023\r\n"
-                   "User-Agent: Mozilla/5.0\r\nConnection: close\r\n\r\n" % (path, host))
-            s.sendall(req.encode())
-            line = s.recv(200).split(b"\r\n")[0].decode("latin1", "replace")
-            ok = (" 200" in line) or (" 206" in line)
+                   "User-Agent: Mozilla/5.0\r\nAccept: */*\r\nConnection: close\r\n\r\n"
+                   % (path, host))
+            sock.sendall(req.encode("ascii"))
+            received, _ = _read_http_range(sock, 0, 1024, timeout_cap=6)
+            if received == 1024:
+                return True
         except Exception:
-            ok = False
+            pass
         finally:
-            if s:
-                s.close()
-        if ok:
-            return True
+            if sock:
+                sock.close()
     return False
-
 
 def read_cache():
     try:
@@ -1316,53 +1333,11 @@ def report_asset_speed():
 
 
 def find_catalog_path():
-    """自动找一个可用的 cloud.nikke-kr.com 大文件路径。
+    """寻找可测速的大文件路径。
 
-    顺序：缓存 → 玩家/启动器日志 → 内置历史路径。全程不需要用户输入；
-    内置路径也会先用 path_works() 验证，游戏更新后失效就返回 None。
+    优先当前运行日志，其次在线 StaticData 作为吞吐参考，最后才尝试历史路径。
+    缓存不再作为优先来源：旧版本文件即使仍返回 206，也不能证明它属于当前补丁。
     """
-    cached = read_cache()
-    meta = read_speed_meta()
-    latest_tried = False
-
-    def use_latest():
-        nonlocal latest_tried
-        if latest_tried:
-            return None
-        latest_tried = True
-        latest, version = fetch_latest_cloud_path()
-        if latest and path_works(latest) and is_big_file(latest):
-            write_cache(latest)
-            write_speed_meta(latest, version, "epinelps")
-            print("  已从 EpinelPS 获取当前 %s 测速地址：%s"
-                  % (version or "最新版", latest[:70]))
-            return latest
-        return None
-
-    if cached:
-        stale_builtin = (cached in DEFAULT_CLOUD_PATHS
-                         and cached not in CURRENT_CLOUD_PATHS)
-        if not stale_builtin and path_works(cached) and is_big_file(cached):
-            # 内置当前路径或旧的在线缓存：超过 TTL 就尝试刷新；失败仍用缓存
-            need_refresh = False
-            if cached in CURRENT_CLOUD_PATHS:
-                need_refresh = (not meta or meta.get("path") != cached
-                                or time.time() - float(meta.get("time", 0)) > SPEED_META_TTL)
-            elif (meta and meta.get("path") == cached
-                  and time.time() - float(meta.get("time", 0)) > SPEED_META_TTL):
-                need_refresh = True
-            if need_refresh:
-                fresh = use_latest()
-                if fresh:
-                    return fresh
-            print("  使用已缓存的资源路径（验证通过）：%s" % cached[:70])
-            return cached
-        if stale_builtin:
-            print("  缓存是旧内置路径，改查当前路径...")
-        else:
-            # 缓存里是小文件或已失效，继续往下找
-            print("  缓存的资源路径已失效或不适合测速（游戏可能更新了版本），继续找...")
-
     install = game_install_dir()
     extra = []
     if install:
@@ -1371,67 +1346,67 @@ def find_catalog_path():
             if os.path.isdir(d):
                 extra.append(d)
 
-    # 收集所有出现过的 cloud 路径，按「像不像大文件」排序
     candidates = scan_logs_for_all(r"cloud\.nikke-kr\.com(/[^\s'\"]+)", extra)
-    # 大文件优先
     candidates.sort(key=lambda p: (0 if is_big_file(p) else 1, -len(p)))
     fallback = None
-    for p in candidates:
-        if not path_works(p):
+    for path in candidates:
+        if not path_works(path):
             continue
-        if is_big_file(p):
-            write_cache(p)
-            print("  已从日志找到资源路径并缓存：%s" % p[:70])
-            return p
+        if is_big_file(path):
+            write_cache(path)
+            print("  已从当前日志找到资源路径：%s" % path[:70])
+            return path
         if fallback is None:
-            fallback = p
+            fallback = path
 
-    # 日志里没有大文件时，自动从 EpinelPS 的当前配置取地址
-    fresh = use_latest()
-    if fresh:
-        return fresh
+    # StaticData 来自第三方 gameconfig，只是 cloud 大文件的备用测速样本，
+    # 不是当前补丁 chunk 的等价物；调用方不得据此把测速标记为当前补丁速度。
+    latest, version = fetch_latest_cloud_path()
+    if latest and path_works(latest) and is_big_file(latest):
+        write_cache(latest)
+        write_speed_meta(latest, version, "epinelps")
+        print("  已获取 StaticData 备用测速地址（版本 %s）：%s"
+              % (version or "未知", latest[:70]))
+        return latest
 
-    # 在线配置拿不到时，试内置当前/历史路径
-    for p in DEFAULT_CLOUD_PATHS:
-        if path_works(p) and is_big_file(p):
-            write_cache(p)
-            kind = "当前版本" if p in CURRENT_CLOUD_PATHS else "历史"
-            print("  使用内置%s路径（验证通过）：%s" % (kind, p[:70]))
-            return p
+    # 仅作 CDN 连通性/吞吐参考，不可标记为当前版本补丁路径。
+    for path in DEFAULT_CLOUD_PATHS:
+        if path_works(path) and is_big_file(path):
+            print("  使用历史路径作 CDN 吞吐参考：%s" % path[:70])
+            return path
     if fallback:
-        print("  从日志找到 cloud 路径（版本号文件，仅证明服务可用，不用于测速）：%s"
-              % fallback[:60])
+        print("  日志只找到小型版本文件，不用于吞吐测速：%s" % fallback[:60])
     return fallback
 
 
 def find_current_chunk_path():
-    """优先找一个当前真实的资源分片（.pak）用于测速。
+    """从本机日志寻找当前补丁分片完整 URL，不再用旧版本 base 拼接 Hash。
 
-    先验证抓到的当前分片；再扫描本地 patch 的 ranges 临时文件，
-    用同样的 /chunk/<hash>.pak 规则拼出地址。没有就返回 None。
+    ranges 临时文件只有 Hash，不含 CDN 环境 ID / 版本目录；必须从日志
+    获取完整路径，并在当前 CDN 上验证 Range 后才认定为当前分片。
     """
-    for path in CURRENT_CHUNK_PATHS:
+    pattern = r"cloud\.nikke-kr\.com(/[^\s'\"<>]+/chunk/[0-9a-fA-F]{32}\.pak)"
+    candidates = scan_logs_for_all(pattern)
+    install = game_install_dir()
+    if install:
+        ranges = os.path.join(install, "Unity", "com_proximabeta_NIKKE",
+                              "com.shiftup.patch", "core", "chunk", "ranges")
+        try:
+            hashes = set()
+            for name in os.listdir(ranges):
+                m = re.match(r"([0-9a-f]{32})\.pak_\d+_\d+\.tmp$", name.lower())
+                if m:
+                    hashes.add(m.group(1))
+            def matches_local(path):
+                m = re.search(r"/chunk/([0-9a-fA-F]{32})\.pak$", path)
+                return bool(m and m.group(1).lower() in hashes)
+            candidates = [p for p in candidates if matches_local(p)]
+        except OSError:
+            pass
+    for path in candidates:
         if is_big_file(path) and path_works(path):
             return path
-
-    install = game_install_dir()
-    if not install:
-        return None
-    ranges = os.path.join(install, "Unity", "com_proximabeta_NIKKE",
-                          "com.shiftup.patch", "core", "chunk", "ranges")
-    try:
-        names = os.listdir(ranges)
-    except Exception:
-        return None
-    for name in names:
-        m = re.match(r"([0-9a-f]{32})\.pak_\d+_\d+\.tmp$", name.lower())
-        if not m:
-            continue
-        path = CURRENT_CHUNK_BASE + "/chunk/" + m.group(1) + ".pak"
-        if path_works(path):
-            return path
     return None
-
 
 def is_big_file(path):
     """判断路径看起来是不是一个能用来测速的大文件。"""
@@ -1500,14 +1475,12 @@ def pick_speed_target():
         _, k = download_host("cloud.nikke-kr.com", cloud_path)
         if k:
             meta = read_speed_meta()
-            is_current = (is_chunk or cloud_path in CURRENT_CLOUD_PATHS
-                          or (meta and meta.get("path") == cloud_path
-                              and meta.get("source") == "epinelps"))
+            is_current = is_chunk
             print("  测速路径: cloud.nikke-kr.com  [%s]" % cloud_path[:60])
             if is_chunk:
                 print("            实测 %d KB/s —— 当前实际补包分片，用它给 cloud 候选排速度" % k)
-            elif is_current:
-                print("            实测 %d KB/s —— 当前版本 StaticData.pack，用它给 cloud 候选排速度" % k)
+            elif meta and meta.get("path") == cloud_path and meta.get("source") == "epinelps":
+                print("            实测 %d KB/s —— StaticData 备用样本，仅作 CDN 参考，不代表当前补丁" % k)
             else:
                 print("            实测 %d KB/s —— 仅作 CDN 边缘吞吐参考，不参与最终排序" % k)
                 print("            注意: 这是内置历史路径，不是当前游戏版本；")

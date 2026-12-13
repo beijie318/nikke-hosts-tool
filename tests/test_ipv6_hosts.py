@@ -234,7 +234,62 @@ class DnsTest(unittest.TestCase):
             self.assertEqual(query.call_count, 2)  # 命中进程缓存
 
 
+class _FakeRangeSocket:
+    def __init__(self, response):
+        self.response = response
+        self.sent = False
+
+    def settimeout(self, value):
+        pass
+
+    def recv(self, size):
+        if self.sent:
+            return b""
+        self.sent = True
+        return self.response
+
+
 class SpeedRankTest(unittest.TestCase):
+    def test_range_parser_accepts_exact_206(self):
+        body = b"x" * 1024
+        response = (b"HTTP/1.1 206 Partial Content\r\n"
+                    b"Content-Range: bytes 0-1023/4096\r\n"
+                    b"Content-Length: 1024\r\n\r\n" + body)
+        received, elapsed = tool._read_http_range(_FakeRangeSocket(response), 0, 1024)
+        self.assertEqual(received, 1024)
+        self.assertGreater(elapsed, 0)
+
+    def test_range_parser_rejects_200_that_ignores_range(self):
+        response = (b"HTTP/1.1 200 OK\r\nContent-Length: 1024\r\n\r\n"
+                    + b"x" * 1024)
+        received, _ = tool._read_http_range(_FakeRangeSocket(response), 0, 1024)
+        self.assertEqual(received, 0)
+
+    def test_range_parser_rejects_wrong_content_range(self):
+        response = (b"HTTP/1.1 206 Partial Content\r\n"
+                    b"Content-Range: bytes 0-1023/4096\r\n"
+                    b"Content-Length: 1024\r\n\r\n" + b"x" * 1024)
+        received, _ = tool._read_http_range(_FakeRangeSocket(response), 1024, 1024)
+        self.assertEqual(received, 0)
+
+    def test_range_parser_rejects_partial_body(self):
+        response = (b"HTTP/1.1 206 Partial Content\r\n"
+                    b"Content-Range: bytes 0-1023/4096\r\n"
+                    b"Content-Length: 1024\r\n\r\n" + b"x" * 128)
+        received, _ = tool._read_http_range(_FakeRangeSocket(response), 0, 1024)
+        self.assertEqual(received, 0)
+
+    def test_download_multi_does_not_count_partial_threads(self):
+        with mock.patch.object(tool, "_download_range",
+                               side_effect=[(1024, 0.5), (128, 0.5),
+                                            (1024, 0.5), (1024, 0.5)]),\
+                mock.patch.object(tool.time, "perf_counter",
+                                  side_effect=[0.0, 1.0]):
+            kbps, ok = tool.download_multi(V4, DOMAIN, "/x", threads=4,
+                                           bytes_each=1024)
+        self.assertEqual(ok, 3)
+        self.assertEqual(kbps, 3)
+
     def test_rank_prefers_multi_thread(self):
         rows = [
             {"ip": V4, "ms": 10, "kbps": 5000, "multi_kbps": None},
@@ -244,7 +299,8 @@ class SpeedRankTest(unittest.TestCase):
                          [V4B, V4])
 
     def test_download_multi_aggregates(self):
-        with mock.patch.object(tool, "download_once", return_value=1), \
+        with mock.patch.object(tool, "_download_range",
+                                  return_value=(1024, 0.5)), \
                 mock.patch.object(tool.time, "perf_counter",
                                   side_effect=[0.0, 1.0]):
             kbps, ok = tool.download_multi(V4, DOMAIN, "/x", threads=4,
@@ -426,12 +482,19 @@ class SpeedPathTest(unittest.TestCase):
             self.assertEqual(tool.pick_speed_target(),
                              {"cloud": None, "asset_info": None})
 
-    def test_current_chunk_is_validated(self):
-        path = "/prdenv/160-abc/StandaloneWindows64/pck/core/160.1/chunk/abc.pak"
-        with mock.patch.multiple(tool, CURRENT_CHUNK_PATHS=(path,)), \
+    def test_current_chunk_comes_from_full_url_in_logs(self):
+        path = "/prdenv/160-abc/StandaloneWindows64/pck/core/160.1/chunk/0123456789abcdef0123456789abcdef.pak"
+        with mock.patch.object(tool, "scan_logs_for_all", return_value=[path]), \
                 mock.patch.object(tool, "game_install_dir", return_value=None), \
                 mock.patch.object(tool, "path_works", return_value=True):
             self.assertEqual(tool.find_current_chunk_path(), path)
+
+    def test_current_chunk_does_not_use_hardcoded_old_paths(self):
+        with mock.patch.object(tool, "scan_logs_for_all", return_value=[]), \
+                mock.patch.object(tool, "game_install_dir", return_value=None), \
+                mock.patch.object(tool, "path_works",
+                                  side_effect=AssertionError("不应验证硬编码旧路径")):
+            self.assertIsNone(tool.find_current_chunk_path())
 
     def test_actual_chunk_is_preferred(self):
         chunk = tool.CURRENT_CHUNK_PATHS[0]
@@ -443,7 +506,7 @@ class SpeedPathTest(unittest.TestCase):
                 contextlib.redirect_stdout(io.StringIO()):
             result = tool.pick_speed_target()
         self.assertEqual(result["cloud"]["path"], chunk)
-        self.assertTrue(result["cloud"]["reliable"])
+        self.assertTrue(result["cloud"]["reliable"])  # 真实 chunk 路径
 
     def test_historical_speed_path_is_reference_only(self):
         with mock.patch.object(tool, "find_current_chunk_path", return_value=None), \
@@ -463,7 +526,7 @@ class SpeedPathTest(unittest.TestCase):
                 mock.patch.object(tool, "download_host", return_value=(V4, 100)), \
                 contextlib.redirect_stdout(io.StringIO()):
             result = tool.pick_speed_target()
-        self.assertTrue(result["cloud"]["reliable"])
+        self.assertFalse(result["cloud"]["reliable"])  # StaticData 仅作参考
 
     def test_fetched_latest_path_is_used(self):
         latest = "/prdenv/160-abc/staticdata/mpk/StaticData.pack"
@@ -475,7 +538,7 @@ class SpeedPathTest(unittest.TestCase):
                 mock.patch.object(tool, "download_host", return_value=(V4, 100)), \
                 contextlib.redirect_stdout(io.StringIO()):
             result = tool.pick_speed_target()
-        self.assertTrue(result["cloud"]["reliable"])
+        self.assertFalse(result["cloud"]["reliable"])  # 第三方配置不等于当前补丁
 
 
 class ResourceDiagnosticTest(BaseTest):
