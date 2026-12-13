@@ -1,7 +1,7 @@
 # NIKKE 国际服 hosts 变更记录（IPv6 / 双栈）
 
 - 变更时间：2026-12-14
-- 版本：0.4.7（自动获取最新资源地址；0.4.6 当前 154 地址）
+- 版本：0.4.8（GitHub 镜像加速自动获取；0.4.7 自动最新地址）
 - 变更范围：`ping-tool/nikke_ping_tool.py`、`tools/` 下的探测脚本、README / 使用说明
 - 新增测试：`tests/test_ipv6_hosts.py`
 
@@ -167,6 +167,21 @@ EpinelPS 是 NIKKE 的本地私服，不是抓包工具，但它的配置里保�
 不需要手动抓包或改代码。网络不可用、仓库改名或路径失效时，自动退回内置地址；
 手动通过菜单 9 → 5 设置的路径不会被在线配置覆盖。
 
+### GitHub 镜像加速（0.4.8）
+
+国内直连 `raw.githubusercontent.com` 经常超时，因此自动配置拉取改为按顺序尝试：
+
+1. `https://gh-proxy.com/`
+2. `https://xsadwsd.kdns.fr/`
+3. `https://github.ednovas.xyz/`
+4. `https://tvv.tw/`
+5. `https://ghproxy.imciel.com/`
+6. `https://fastgit.cc/`
+7. `https://raw.githubusercontent.com/`（直连兜底）
+
+代理格式是 `镜像前缀 + 原始 raw URL`。每个镜像有 4 秒超时，失败自动换下一个；
+实测 `gh-proxy.com` 约 0.9 秒返回当前 154.8.6 配置。
+
 ## 三、写入模式
 
 新增 `config.json`（环境变量 `NIKKE_TOOL_IP_MODE` 可覆盖）：
@@ -226,7 +241,7 @@ Windows 按 RFC 6724 优先走 IPv6，新写的 IPv4 看起来成功但根本不
 2. 配置读写、IPv6 种子、hosts 行解析、映射解析、四种模式选择、
    单/双栈写入、旧 AAAA 清理、多域名行拆分、幂等性、BOM/GBK 注释保留、
    脏映射拒绝、方括号地址规范化、DNS 报文解析与兜底逻辑、CloudFront/EdgeOne
-   动态发现与缓存、自动测速路径、多 DNS 聚合、系统 DNS 标记、双栈测速、在线地址拉取：50 个单元测试全部通过
+   动态发现与缓存、自动测速路径、多 DNS 聚合、系统 DNS 标记、双栈测速、在线地址拉取、镜像回退：51 个单元测试全部通过
 3. 单元测试不联网、不写系统 hosts；每个用例在仓库下的临时目录里建独立 hosts
 4. IPv6 的 TCP / TLS 路径用公网 IPv6 做过实测：
    `2400:3200::1`（`dns.alidns.com`）延迟 49ms，SAN 匹配，严格链校验 `OK`

@@ -943,8 +943,17 @@ def download_kbps(ip, domain, path):
 
 SPEED_CACHE = os.path.join(BASE, "speed_path.txt")
 SPEED_META = os.path.join(BASE, "speed_path_meta.json")
-EPINELPS_GAMECONFIG_URLS = (
-    "https://raw.githubusercontent.com/EpinelPS/EpinelPS/main/EpinelPS/gameconfig.json",
+EPINELPS_GAMECONFIG_RAW = (
+    "https://raw.githubusercontent.com/EpinelPS/EpinelPS/main/EpinelPS/gameconfig.json"
+)
+# GitHub 加速镜像；按顺序尝试，第一个成功即可。gh-proxy 综合最稳，放最前。
+GITHUB_MIRRORS = (
+    "https://gh-proxy.com/",
+    "https://xsadwsd.kdns.fr/",
+    "https://github.ednovas.xyz/",
+    "https://tvv.tw/",
+    "https://ghproxy.imciel.com/",
+    "https://fastgit.cc/",
 )
 SPEED_META_TTL = 12 * 3600
 
@@ -1033,16 +1042,18 @@ def write_speed_meta(path, version, source):
         return False
 
 
-def fetch_latest_cloud_path(timeout=6):
+def fetch_latest_cloud_path(timeout=4):
     """从 EpinelPS 的 gameconfig.json 取当前 StaticData.pack 地址。
 
-    EpinelPS 会跟随官方版本更新；这里只读它的配置，不依赖本地游戏日志。
+    依次尝试 gh-proxy 等 GitHub 镜像，最后回退 raw.githubusercontent.com。
     返回 (path, version) 或 (None, None)。
     """
-    for url in EPINELPS_GAMECONFIG_URLS:
+    urls = [mirror + EPINELPS_GAMECONFIG_RAW for mirror in GITHUB_MIRRORS]
+    urls.append(EPINELPS_GAMECONFIG_RAW)
+    for url in urls:
         try:
             req = urllib.request.Request(
-                url, headers={"User-Agent": "nikke-hosts-tool/0.4.6"})
+                url, headers={"User-Agent": "nikke-hosts-tool/0.4.8"})
             with urllib.request.urlopen(req, timeout=timeout) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
             static_url = (data.get("StaticDataMpk") or {}).get("Url") or ""
@@ -1052,6 +1063,7 @@ def fetch_latest_cloud_path(timeout=6):
             path = parsed.path
             if not is_big_file(path):
                 continue
+            print("  配置来源: %s" % urllib.parse.urlparse(url).hostname)
             return path, str(data.get("TargetVersion") or "")
         except Exception:
             continue

@@ -10,6 +10,7 @@ import contextlib
 import importlib.util
 import io
 import ipaddress
+import json
 import os
 import shutil
 import struct
@@ -300,6 +301,40 @@ class SpeedPathTest(unittest.TestCase):
                 mock.patch.object(tool, "write_speed_meta", return_value=True), \
                 contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(tool.find_catalog_path(), latest)
+
+    def test_fetch_latest_cloud_path_uses_github_mirror(self):
+        payload = json.dumps({
+            "TargetVersion": "160.0.0",
+            "StaticDataMpk": {
+                "Url": "https://cloud.nikke-kr.com/prdenv/160-abc/staticdata/StaticData.pack"
+            },
+        }).encode()
+
+        class FakeResponse:
+            def __init__(self, body):
+                self.body = body
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self):
+                return self.body
+
+        with mock.patch.multiple(
+                tool,
+                GITHUB_MIRRORS=("https://mirror.test/",),
+                EPINELPS_GAMECONFIG_RAW="https://raw.test/config.json"), \
+                mock.patch.object(tool.urllib.request, "urlopen",
+                                  return_value=FakeResponse(payload)) as opener, \
+                contextlib.redirect_stdout(io.StringIO()):
+            path, version = tool.fetch_latest_cloud_path()
+        self.assertEqual(version, "160.0.0")
+        self.assertEqual(path, "/prdenv/160-abc/staticdata/StaticData.pack")
+        self.assertEqual(opener.call_args[0][0].full_url,
+                         "https://mirror.test/https://raw.test/config.json")
 
     def test_stale_builtin_cache_is_replaced(self):
         with mock.patch.object(tool, "read_cache",
