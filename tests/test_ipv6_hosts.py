@@ -47,6 +47,9 @@ class BaseTest(unittest.TestCase):
         tool.IP_MODE = "auto"
         tool.SEEDS = {}
         tool.V6_SEEDS = {}
+        tool._QUICK_CACHE.clear()
+        tool._LAT_CACHE.clear()
+        tool._CERT_CACHE.clear()
 
         # 测试里不打程序输出，只留 unittest 的结果
         self._stdout = io.StringIO()
@@ -199,7 +202,7 @@ class CloudFrontDiscoveryTest(unittest.TestCase):
         with mock.patch.multiple(tool, _CLOUDFRONT_DISCOVERY={}), \
                 mock.patch.object(tool, "ipv6_egress_ok", return_value=True), \
                 mock.patch.object(tool, "resolve_ips", return_value=[V6, V6B]), \
-                mock.patch.object(tool, "tcp_ms",
+                mock.patch.object(tool, "quick_tcp",
                                   side_effect=lambda ip, *a, **k: lat[ip]), \
                 mock.patch.object(tool, "strict_tls_check",
                                   return_value=("OK", "")):
@@ -210,7 +213,7 @@ class CloudFrontDiscoveryTest(unittest.TestCase):
         with mock.patch.multiple(tool, _CLOUDFRONT_DISCOVERY={}), \
                 mock.patch.object(tool, "ipv6_egress_ok", return_value=True), \
                 mock.patch.object(tool, "resolve_ips", return_value=[V6]), \
-                mock.patch.object(tool, "tcp_ms", return_value=10), \
+                mock.patch.object(tool, "quick_tcp", return_value=10), \
                 mock.patch.object(tool, "strict_tls_check",
                                   return_value=("过期", "")):
             self.assertEqual(tool.discover_cloudfront_v6(DOMAIN), [])
@@ -224,7 +227,7 @@ class CloudFrontDiscoveryTest(unittest.TestCase):
                 mock.patch.object(tool, "ipv6_egress_ok", return_value=True), \
                 mock.patch.object(tool, "resolve_ips",
                                   return_value=[V6]) as resolver, \
-                mock.patch.object(tool, "tcp_ms", return_value=10), \
+                mock.patch.object(tool, "quick_tcp", return_value=10), \
                 mock.patch.object(tool, "strict_tls_check",
                                   return_value=("OK", "")):
             self.assertEqual(tool.discover_cloudfront_v6(DOMAIN), [V6])
@@ -247,7 +250,7 @@ class EdgeOneDiscoveryTest(unittest.TestCase):
         with mock.patch.multiple(tool, _EDGEONE_DISCOVERY={}), \
                 mock.patch.object(tool, "ipv6_egress_ok", return_value=True), \
                 mock.patch.object(tool, "edgeone_v6_pool", return_value=[V6, V6B]), \
-                mock.patch.object(tool, "tcp_ms",
+                mock.patch.object(tool, "quick_tcp",
                                   side_effect=lambda ip, *a, **k: lat[ip]), \
                 mock.patch.object(tool, "strict_tls_check",
                                   return_value=("OK", "")):
@@ -540,6 +543,7 @@ class SelectionTest(BaseTest):
         lat = {V4: 120, V6: 25}
         with mock.patch.object(tool, "resolve_ips", return_value=[]), \
                 mock.patch.object(tool, "discover_edgeone_v6", return_value=[]), \
+                mock.patch.object(tool, "quick_tcp", return_value=10), \
                 mock.patch.object(tool, "tcp_ms", side_effect=lambda ip, *a, **k: lat[ip]), \
                 mock.patch.object(tool, "cert_sans", return_value=[DOMAIN]), \
                 mock.patch.object(tool, "strict_tls_check", return_value=("OK", "")), \
