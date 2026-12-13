@@ -46,6 +46,10 @@ LATENCY_TIMEOUT = 1.5
 SPEED_BYTES = 2 * 1024 * 1024
 SPEED_SAMPLES = 2
 SPEED_TIME_CAP = 6
+SPEED_TOP_N = 3
+LATENCY_TOP_N = 6
+MAX_CHECK_PER_FAMILY = 8
+QUICK_SPEED_BYTES = 256 * 1024
 
 # ---- IP 版本 / IPv6 ----
 CONFIG_FILE = os.path.join(BASE, "config.json")
@@ -475,7 +479,7 @@ _DNS_CACHE = {}
 _DNS_ALL_CACHE = {}
 _DNS_DEAD = set()
 _DNS_WORKING = None
-DNS_MAX_WORKERS = 16
+DNS_MAX_WORKERS = 8
 
 
 def dns_lookup(domain, qtype):
@@ -867,8 +871,8 @@ def cert_covers(names, domain):
     return False
 
 
-def download_once(ip, domain, path):
-    """抓 2MB 测一次，返回 KB/s；一次收不到也不轻易判死。
+def download_once(ip, domain, path, max_bytes=SPEED_BYTES):
+    """抓 max_bytes 测一次，返回 KB/s；一次收不到也不轻易判死。
     拥塞链路上单次 recv 可能长时间阻塞，所以收到多少算多少。"""
     s = None
     body = 0
@@ -879,11 +883,11 @@ def download_once(ip, domain, path):
         s.settimeout(5)
         req = ("GET %s HTTP/1.1\r\nHost: %s\r\nRange: bytes=0-%d\r\n"
                "User-Agent: Mozilla/5.0\r\nAccept: */*\r\nConnection: close\r\n\r\n"
-               % (path, domain, SPEED_BYTES - 1))
+               % (path, domain, max_bytes - 1))
         s.sendall(req.encode())
         buf = b""
         t0 = time.perf_counter()
-        while body < SPEED_BYTES:
+        while body < max_bytes:
             if time.perf_counter() - t0 > SPEED_TIME_CAP:
                 capped = True
                 break
@@ -1281,16 +1285,16 @@ def discover_cloudfront_v6(target_domain, limit=4):
                 candidates.append(ip)
 
     def check(ip):
-        ms = tcp_ms(ip, rounds=1, warmup=0)
+        ms = quick_tcp(ip)
         if ms is None:
             return None
-        chain, _ = strict_tls_check(ip, target_domain)
+        chain, _ = strict_tls_check(ip, target_domain, timeout=3)
         if chain != "OK":
             return None
         return ms, ip
 
     good = []
-    with ThreadPoolExecutor(max_workers=8) as ex:
+    with ThreadPoolExecutor(max_workers=12) as ex:
         for item in ex.map(check, candidates):
             if item:
                 good.append(item)
@@ -1347,16 +1351,16 @@ def discover_edgeone_v6(target_domain, limit=4):
     candidates = edgeone_v6_pool()
 
     def check(ip):
-        ms = tcp_ms(ip, rounds=1, warmup=0)
+        ms = quick_tcp(ip)
         if ms is None:
             return None
-        chain, _ = strict_tls_check(ip, target_domain)
+        chain, _ = strict_tls_check(ip, target_domain, timeout=3)
         if chain != "OK":
             return None
         return ms, ip
 
     good = []
-    with ThreadPoolExecutor(max_workers=8) as ex:
+    with ThreadPoolExecutor(max_workers=12) as ex:
         for item in ex.map(check, candidates):
             if item:
                 good.append(item)
@@ -1367,6 +1371,71 @@ def discover_edgeone_v6(target_domain, limit=4):
 
 
 # ---------- 检测流程 ----------
+
+_QUICK_CACHE = {}
+_LAT_CACHE = {}
+_CERT_CACHE = {}
+DETECT_CACHE_TTL = 180
+
+
+def quick_tcp(ip, timeout=0.8):
+    """一次短超时 TCP 预检，用于快速筛掉死地址。"""
+    now = time.time()
+    cached = _QUICK_CACHE.get(ip)
+    if cached and now - cached[0] < DETECT_CACHE_TTL:
+        return cached[1]
+    s = None
+    ms = None
+    t0 = time.perf_counter()
+    try:
+        s = socket.create_connection((ip, 443), timeout=timeout)
+        ms = int((time.perf_counter() - t0) * 1000)
+    except Exception:
+        ms = None
+    finally:
+        if s:
+            s.close()
+    _QUICK_CACHE[ip] = (now, ms)
+    return ms
+
+
+def tcp_ms_cached(ip):
+    """完整延迟测量按 IP 缓存，多个域名共用同一批边缘时只测一次。"""
+    now = time.time()
+    cached = _LAT_CACHE.get(ip)
+    if cached and now - cached[0] < DETECT_CACHE_TTL:
+        return cached[1]
+    ms = tcp_ms(ip)
+    _LAT_CACHE[ip] = (now, ms)
+    return ms
+
+
+def cert_check(ip, domain):
+    """严格 TLS 校验并缓存；返回 (显示文本, 状态, 说明, 是否可用)。
+
+    只做一次严格握手（strict_tls_check 已包含链、域名、有效期），
+    不再额外用 cert_sans 做一次握手。
+    """
+    domain = norm_domain(domain)
+    key = (ip, domain)
+    now = time.time()
+    cached = _CERT_CACHE.get(key)
+    if cached and now - cached[0] < DETECT_CACHE_TTL:
+        return cached[1]
+    chain, note = strict_tls_check(ip, domain, timeout=3)
+    if chain == "OK":
+        result = ("OK", "ok", "", True)
+    elif chain == "过期":
+        result = ("过期", "invalid", ("  ← %s" % note) if note else "", False)
+    elif chain == "域名不符":
+        result = ("不符", "mismatch", "", False)
+    elif chain == "不受信":
+        result = ("不受信", "invalid", "", False)
+    else:
+        result = ("失败", "fail", ("  ← %s" % note) if note else "", False)
+    _CERT_CACHE[key] = (now, result)
+    return result
+
 
 def scan(domains, do_speed=False, targets=None):
     """targets: pick_speed_target() 的返回值。
@@ -1386,9 +1455,29 @@ def scan(domains, do_speed=False, targets=None):
     """
     if targets is None:
         targets = {"cloud": None, "asset_info": None}
+    domain_list = list(domains)
     detail = {}
-    for idx, (domain, role, need_speed) in enumerate(domains, 1):
-        print("\n[%d/%d] %s  (%s)" % (idx, len(domains), domain, role))
+
+    # 先把所有域名的 DNS / IPv6 动态发现并行做完；后面只做本机候选测速
+    edgeone_v6_pool()
+
+    def prepare(item):
+        domain = item[0]
+        dns4 = resolve_ips(domain, socket.AF_INET)
+        dns6 = resolve_ips(domain, socket.AF_INET6)
+        if domain.lower() == "cloud.nikke-kr.com":
+            dynamic = discover_cloudfront_v6(domain)
+        else:
+            dynamic = discover_edgeone_v6(domain)
+        return domain, (dns4, dns6, dynamic)
+
+    prep = {}
+    with ThreadPoolExecutor(max_workers=4) as ex:
+        for domain, data in ex.map(prepare, domain_list):
+            prep[domain] = data
+
+    for idx, (domain, role, need_speed) in enumerate(domain_list, 1):
+        print("\n[%d/%d] %s  (%s)" % (idx, len(domain_list), domain, role))
 
         # 只有 cloud 用测速；且必须用的是它自己的路径
         chan = None
@@ -1397,16 +1486,9 @@ def scan(domains, do_speed=False, targets=None):
             if not chan:
                 print("      （没有 cloud 大文件路径，按延迟 + 证书选）")
 
-        dns4 = resolve_ips(domain, socket.AF_INET)
-        dns6 = resolve_ips(domain, socket.AF_INET6)
+        dns4, dns6, dynamic_v6 = prep[domain]
         dns_all = set(dns4 + dns6)
-        dynamic_v6 = []
-        if domain.lower() == "cloud.nikke-kr.com":
-            dynamic_v6 = discover_cloudfront_v6(domain)
-            family = "CloudFront"
-        else:
-            dynamic_v6 = discover_edgeone_v6(domain)
-            family = "EdgeOne"
+        family = "CloudFront" if domain.lower() == "cloud.nikke-kr.com" else "EdgeOne"
         if dynamic_v6:
             print("      动态发现 %d 条 %s IPv6（已过证书校验）"
                   % (len(dynamic_v6), family))
@@ -1433,42 +1515,93 @@ def scan(domains, do_speed=False, targets=None):
         width = ip_col_width(cands)
 
         rows = []
+        # 并发做一次短超时预检，先把死地址筛掉，避免每个都等满 5 次超时
+        quick = {}
+        with ThreadPoolExecutor(max_workers=12) as ex:
+            for ip, ms in zip(cands, ex.map(quick_tcp, cands)):
+                quick[ip] = ms
+
+        alive = [ip for ip in cands if quick.get(ip) is not None]
+        # 每个地址族只对预检最快的前 N 条做证书/完整延迟，避免几十条候选全测
+        check_ips = []
+        for fam in (4, 6):
+            fam_ips = [ip for ip in alive if ip_version(ip) == fam]
+            fam_ips.sort(key=lambda ip: quick[ip])
+            check_ips.extend(fam_ips[:MAX_CHECK_PER_FAMILY])
+        check_set = set(check_ips)
+        if len(check_ips) < len(alive):
+            print("      预检通过 %d 条，按族取最快 %d 条做详细检测"
+                  % (len(alive), len(check_ips)))
+
+        cert_map = {}
+        lat_map = {}
+        if check_ips:
+            # 证书校验是最容易卡住的一步（对端不响应 TLS 会等满 timeout），并发做
+            with ThreadPoolExecutor(max_workers=12) as ex:
+                for ip, result in zip(check_ips, ex.map(lambda x: cert_check(x, domain), check_ips)):
+                    cert_map[ip] = result
+
+            # 先用快速预检结果占位；只对证书通过、预检最快的前几条做完整 5 次测量
+            lat_map = {ip: quick[ip] for ip in check_ips}
+            ok_alive = [ip for ip in check_ips if cert_map[ip][3]]
+            ranked = sorted(ok_alive, key=lambda ip: quick[ip])
+            full_ips = set(ranked[:LATENCY_TOP_N])
+            if full_ips:
+                with ThreadPoolExecutor(max_workers=4) as ex:
+                    for ip, ms in zip(full_ips, ex.map(tcp_ms_cached, full_ips)):
+                        lat_map[ip] = ms
+
         for ip in cands:
-            ms = tcp_ms(ip)
             marker = " ← 当前 DNS" if ip in dns_all else ""
+            if quick.get(ip) is None:
+                print("      %-*s 连接失败%s" % (width, ip_label(ip), marker))
+                continue
+            if ip not in check_set:
+                continue
+            ms = lat_map.get(ip)
             if ms is None:
                 print("      %-*s 连接失败%s" % (width, ip_label(ip), marker))
-                rows.append({"ip": ip, "family": ip_version(ip), "ms": None,
-                             "cert": "fail", "kbps": None, "samples": []})
                 continue
-            names = cert_sans(ip, domain)
-            ok = cert_covers(names, domain)
-            cert_note = ""
-            if names is None:
-                cert_txt, cert_state = "超时", "timeout"
-            elif not ok:
-                cert_txt, cert_state = "不符", "mismatch"
-            else:
-                chain, note = strict_tls_check(ip, domain)
-                if chain == "OK":
-                    cert_txt, cert_state = "OK", "ok"
-                else:
-                    cert_txt, cert_state = chain, "invalid"
-                    cert_note = ("  ← %s" % note) if note else ""
-                    ok = False
-            line = "      %-*s %4dms  证书%s%s%s" % (width, ip_label(ip), ms,
-                                                    cert_txt, cert_note, marker)
-            kbps = None
-            kbps_samples = []
-            if chan and ok:
-                kbps, kbps_samples = download_kbps(ip, chan["host"], chan["path"])
+            cert_txt, cert_state, cert_note, ok = cert_map.get(
+                ip, ("失败", "fail", "", False))
+            print("      %-*s %4dms  证书%s%s%s"
+                  % (width, ip_label(ip), ms, cert_txt, cert_note, marker))
+            rows.append({"ip": ip, "family": ip_version(ip), "ms": ms,
+                         "cert": cert_state, "kbps": None, "samples": []})
+
+        # 下载测速两段式：先 256KB 粗测筛掉慢节点，再对最快的几条做完整 2MB×2
+        if chan:
+            good_rows = [r for r in rows if r["cert"] == "ok" and r["ms"] is not None]
+            ranked = sorted(good_rows, key=lambda r: r["ms"])
+            speed_rows = ranked[:SPEED_TOP_N]
+            seed_ips = set(SEEDS.get(domain, [])[:1])
+            for row in good_rows:
+                if row["ip"] in seed_ips and row not in speed_rows:
+                    speed_rows.append(row)
+
+            quick_speed = []
+            for row in speed_rows:
+                kbps = download_once(row["ip"], chan["host"], chan["path"],
+                                     QUICK_SPEED_BYTES)
                 if kbps:
-                    line += "  下载 %d KB/s" % kbps
-                    if len(kbps_samples) > 1:
-                        line += " (采样 %s)" % "/".join(str(x) for x in kbps_samples)
-            print(line)
-            rows.append({"ip": ip, "family": ip_version(ip), "ms": ms, "cert": cert_state,
-                         "kbps": kbps, "samples": kbps_samples})
+                    row["kbps"] = kbps
+                    quick_speed.append((kbps, row))
+            quick_speed.sort(key=lambda item: item[0], reverse=True)
+
+            final_rows = [row for _, row in quick_speed[:2]]
+            for _, row in quick_speed:
+                if row["ip"] in seed_ips and row not in final_rows:
+                    final_rows.append(row)
+
+            for row in final_rows:
+                kbps, samples = download_kbps(row["ip"], chan["host"], chan["path"])
+                row["kbps"] = kbps
+                row["samples"] = samples
+                if kbps:
+                    extra = "  下载 %d KB/s" % kbps
+                    if len(samples) > 1:
+                        extra += " (采样 %s)" % "/".join(str(x) for x in samples)
+                    print("      %-*s%s" % (width, ip_label(row["ip"]), extra))
 
         # 选：证书对得上优先，其次有吞吐看吞吐，否则看延迟
         good = [r for r in rows if r["cert"] == "ok" and r["ms"] is not None]
@@ -1834,7 +1967,7 @@ DEFAULT_TARGETS = [
 ]
 
 
-def strict_tls_check(ip, domain):
+def strict_tls_check(ip, domain, timeout=6):
     """严格校验证书链 + 域名 + 有效期。返回 (状态, 说明)。
     状态：'OK' / '过期' / '不受信' / '域名不符' / '失败'
     这是游戏实际会做的检查——只看 SAN 不够，证书过期了游戏照样拒绝。"""
@@ -1843,7 +1976,7 @@ def strict_tls_check(ip, domain):
     strict.verify_mode = ssl.CERT_REQUIRED
     s = None
     try:
-        raw = socket.create_connection((ip, 443), timeout=6)
+        raw = socket.create_connection((ip, 443), timeout=timeout)
         s = strict.wrap_socket(raw, server_hostname=domain)
         return "OK", ""
     except ssl.SSLCertVerificationError as e:
